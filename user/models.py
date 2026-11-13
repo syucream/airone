@@ -109,7 +109,8 @@ class User(AbstractUser):
         password as usable, hence the explicit emptiness check.
         """
         return (
-            self.is_active
+            not settings.AIRONE["PASSWORD_RESET_DISABLED"]
+            and self.is_active
             and self.authenticate_type == User.AuthenticateType.AUTH_TYPE_LOCAL
             and bool(self.password)
             and self.has_usable_password()

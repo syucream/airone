@@ -10,9 +10,7 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 
 from airone.lib.test import AironeViewTest
-from user.forms import UsernameBasedPasswordResetForm
 from user.models import User
-from user.views import PasswordReset
 
 
 class ViewTest(AironeViewTest):
