@@ -28,7 +28,7 @@ exports[`EditEntityPage > should match snapshot 1`] = `
                     class="MuiBreadcrumbs-li"
                   >
                     <a
-                      class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
+                      class="MuiTypography-root MuiTypography-body1 css-1fh40yg-MuiTypography-root"
                       data-discover="true"
                       href="/ui/"
                     >
@@ -45,7 +45,7 @@ exports[`EditEntityPage > should match snapshot 1`] = `
                     class="MuiBreadcrumbs-li"
                   >
                     <a
-                      class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
+                      class="MuiTypography-root MuiTypography-body1 css-1fh40yg-MuiTypography-root"
                       data-discover="true"
                       href="/ui/entities"
                     >
@@ -66,7 +66,7 @@ exports[`EditEntityPage > should match snapshot 1`] = `
                     >
                       <a
                         aria-label="test entity"
-                        class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
+                        class="MuiTypography-root MuiTypography-body1 css-1fh40yg-MuiTypography-root"
                         data-discover="true"
                         data-mui-internal-clone-element="true"
                         href="/ui/entities/1/entries"
@@ -416,6 +416,7 @@ exports[`EditEntityPage > should match snapshot 1`] = `
                       data-testid="isToplevel"
                     >
                       <input
+                        aria-label="トップページに表示"
                         class="PrivateSwitchBase-input css-j8yymo"
                         data-indeterminate="false"
                         type="checkbox"
@@ -822,6 +823,7 @@ exports[`EditEntityPage > should match snapshot 1`] = `
                   class="MuiTableCell-root MuiTableCell-body MuiTableCell-sizeMedium css-1dc80h3-MuiTableCell-root"
                 >
                   <button
+                    aria-label="Webhookを追加"
                     class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeMedium css-53g0n7-MuiButtonBase-root-MuiIconButton-root"
                     tabindex="0"
                     type="button"
@@ -870,7 +872,7 @@ exports[`EditEntityPage > should match snapshot 1`] = `
                   class="MuiBreadcrumbs-li"
                 >
                   <a
-                    class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
+                    class="MuiTypography-root MuiTypography-body1 css-1fh40yg-MuiTypography-root"
                     data-discover="true"
                     href="/ui/"
                   >
@@ -887,7 +889,7 @@ exports[`EditEntityPage > should match snapshot 1`] = `
                   class="MuiBreadcrumbs-li"
                 >
                   <a
-                    class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
+                    class="MuiTypography-root MuiTypography-body1 css-1fh40yg-MuiTypography-root"
                     data-discover="true"
                     href="/ui/entities"
                   >
@@ -908,7 +910,7 @@ exports[`EditEntityPage > should match snapshot 1`] = `
                   >
                     <a
                       aria-label="test entity"
-                      class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
+                      class="MuiTypography-root MuiTypography-body1 css-1fh40yg-MuiTypography-root"
                       data-discover="true"
                       data-mui-internal-clone-element="true"
                       href="/ui/entities/1/entries"
@@ -1258,6 +1260,7 @@ exports[`EditEntityPage > should match snapshot 1`] = `
                     data-testid="isToplevel"
                   >
                     <input
+                      aria-label="トップページに表示"
                       class="PrivateSwitchBase-input css-j8yymo"
                       data-indeterminate="false"
                       type="checkbox"
@@ -1664,6 +1667,7 @@ exports[`EditEntityPage > should match snapshot 1`] = `
                 class="MuiTableCell-root MuiTableCell-body MuiTableCell-sizeMedium css-1dc80h3-MuiTableCell-root"
               >
                 <button
+                  aria-label="Webhookを追加"
                   class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeMedium css-53g0n7-MuiButtonBase-root-MuiIconButton-root"
                   tabindex="0"
                   type="button"

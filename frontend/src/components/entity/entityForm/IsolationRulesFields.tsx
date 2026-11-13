@@ -96,6 +96,9 @@ const IsolationConditionValue: FC<ConditionValueProps> = ({
           <Checkbox
             checked={field.value}
             onChange={(e) => field.onChange(e.target.checked)}
+            inputProps={{
+              "aria-label": t("entity.form.isolationValuePlaceholder"),
+            }}
           />
         )}
       />
@@ -168,6 +171,9 @@ const IsolationConditionValue: FC<ConditionValueProps> = ({
           variant="standard"
           fullWidth
           size="small"
+          inputProps={{
+            "aria-label": t("entity.form.isolationValuePlaceholder"),
+          }}
         />
       )}
     />
@@ -320,6 +326,12 @@ const IsolationConditionRow: FC<ConditionRowProps> = ({
             checked={field.value}
             onChange={(e) => field.onChange(e.target.checked)}
             title="NOT"
+            inputProps={{
+              "aria-label": t("entity.form.negateIsolationCondition", {
+                rule: ruleIndex + 1,
+                condition: condIndex + 1,
+              }),
+            }}
           />
         )}
       />
@@ -420,6 +432,11 @@ const IsolationRuleRow: FC<RuleRowProps> = ({
             <Checkbox
               checked={field.value}
               onChange={(e) => field.onChange(e.target.checked)}
+              inputProps={{
+                "aria-label": t("entity.form.isolationPreventAll", {
+                  row: ruleIndex + 1,
+                }),
+              }}
             />
           )}
         />

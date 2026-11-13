@@ -27,6 +27,7 @@ const StyledBox = styled(Box)(({}) => ({
 
 interface CommonProps {
   attrId: number;
+  labelledBy?: string;
   index?: number;
   control: Control<Schema>;
   isDisabled?: boolean;
@@ -41,6 +42,7 @@ export const StringAttributeValueField: FC<
   }
 > = ({
   attrId,
+  labelledBy,
   index,
   control,
   handleClickDeleteListItem,
@@ -62,6 +64,7 @@ export const StringAttributeValueField: FC<
         render={({ field, fieldState: { error, isDirty } }) => (
           <TextField
             {...field}
+            inputProps={{ "aria-labelledby": labelledBy }}
             variant="standard"
             error={error != null}
             helperText={error?.message}
@@ -88,6 +91,7 @@ export const StringAttributeValueField: FC<
 
 export const ArrayStringAttributeValueField: FC<CommonProps> = ({
   attrId,
+  labelledBy,
   control,
   attrName,
 }) => {
@@ -135,6 +139,7 @@ export const ArrayStringAttributeValueField: FC<CommonProps> = ({
           </ListItem>
           <ListItem disablePadding data-list-id={listId} data-row-index={index}>
             <StringAttributeValueField
+              labelledBy={labelledBy}
               control={control}
               attrId={attrId}
               index={index}

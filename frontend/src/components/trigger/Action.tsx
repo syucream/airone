@@ -97,12 +97,25 @@ const ActionValueAsString: FC<PropsActionValueComponent> = ({
   indexActionValue,
   control,
 }) => {
+  const { t } = useTranslation();
   return (
     <Controller
       name={`actions.${indexAction}.values.${indexActionValue}.strCond`}
       control={control}
       render={({ field }) => {
-        return <TextField {...field} variant="standard" fullWidth />;
+        return (
+          <TextField
+            {...field}
+            variant="standard"
+            fullWidth
+            inputProps={{
+              "aria-label": t("trigger.form.actionValueLabel", {
+                row: indexAction + 1,
+                value: indexActionValue + 1,
+              }),
+            }}
+          />
+        );
       }}
     />
   );
@@ -113,6 +126,7 @@ const ActionValueAsBoolean: FC<PropsActionValueComponent> = ({
   indexActionValue,
   control,
 }) => {
+  const { t } = useTranslation();
   return (
     <Controller
       name={`actions.${indexAction}.values.${indexActionValue}.boolCond`}
@@ -121,6 +135,12 @@ const ActionValueAsBoolean: FC<PropsActionValueComponent> = ({
         <Checkbox
           checked={field.value}
           onChange={(e) => field.onChange(e.target.checked)}
+          inputProps={{
+            "aria-label": t("trigger.form.actionValueLabel", {
+              row: indexAction + 1,
+              value: indexActionValue + 1,
+            }),
+          }}
         />
       )}
     />
@@ -164,6 +184,7 @@ const ActionValueAsName: FC<PropsActionValueObjectValueComponent> = ({
   control,
   attrId,
 }) => {
+  const { t } = useTranslation();
   return (
     <NamedObjectBox>
       <FlexBox>
@@ -172,7 +193,19 @@ const ActionValueAsName: FC<PropsActionValueObjectValueComponent> = ({
             name={`actions.${indexAction}.values.${indexActionValue}.strCond`}
             control={control}
             render={({ field }) => {
-              return <TextField {...field} variant="standard" fullWidth />;
+              return (
+                <TextField
+                  {...field}
+                  variant="standard"
+                  fullWidth
+                  inputProps={{
+                    "aria-label": t("trigger.form.actionValueLabel", {
+                      row: indexAction + 1,
+                      value: indexActionValue + 1,
+                    }),
+                  }}
+                />
+              );
             }}
           />
         </NameBox>

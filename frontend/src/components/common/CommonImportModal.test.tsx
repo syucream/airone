@@ -103,8 +103,9 @@ describe("CommonImportModal", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "変更内容を確認" }));
 
-    const modal = within(screen.getByRole("presentation"));
-    expect(await modal.findByText("unknown model: Foo")).toBeVisible();
+    expect(
+      await within(screen.getByRole("dialog")).findByText("unknown model: Foo"),
+    ).toBeVisible();
     expect(aironeApiClient.startCommonImportPreview).toHaveBeenCalledTimes(1);
     expect(aironeApiClient.importCommon).not.toHaveBeenCalled();
   });
@@ -124,8 +125,9 @@ describe("CommonImportModal", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "インポート" }));
 
-    const modal = within(screen.getByRole("presentation"));
-    expect(await modal.findByText("unknown model: Foo")).toBeVisible();
+    expect(
+      await within(screen.getByRole("dialog")).findByText("unknown model: Foo"),
+    ).toBeVisible();
     expect(aironeApiClient.importCommon).toHaveBeenCalledTimes(1);
     expect(defaultProps.closeImportModal).not.toHaveBeenCalled();
   });

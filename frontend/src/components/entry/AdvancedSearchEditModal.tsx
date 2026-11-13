@@ -417,7 +417,10 @@ export const AdvancedSearchEditModal: FC<Props> = ({
           {t("advancedSearch.editModal.previewFailed")}
         </Alert>
       ) : resolvingTargets ? (
-        <CircularProgress size={20} />
+        <CircularProgress
+          size={20}
+          aria-label={t("advancedSearch.editModal.loadingTargets")}
+        />
       ) : targetCount === 0 ? (
         <Alert severity="info">{t("advancedSearch.editModal.noTargets")}</Alert>
       ) : (
@@ -429,7 +432,12 @@ export const AdvancedSearchEditModal: FC<Props> = ({
               })}
             </Alert>
           )}
-          {checking && <CircularProgress size={20} />}
+          {checking && (
+            <CircularProgress
+              size={20}
+              aria-label={t("advancedSearch.editModal.loadingTargets")}
+            />
+          )}
           {checkFailed && (
             <Alert severity="error">
               {t("entry.control.referenceCheckFailure")}
@@ -449,7 +457,12 @@ export const AdvancedSearchEditModal: FC<Props> = ({
               </Typography>
             </AccordionSummary>
             <AccordionDetails>
-              {previewLoading && <CircularProgress size={20} />}
+              {previewLoading && (
+                <CircularProgress
+                  size={20}
+                  aria-label={t("advancedSearch.editModal.loadingTargets")}
+                />
+              )}
               <AdvancedSearchTargetList
                 targets={displayedTargets.map((entry) => ({
                   ...entry,
@@ -488,6 +501,7 @@ export const AdvancedSearchEditModal: FC<Props> = ({
           setValue={setValue}
           type={targetAttrtype}
           schemaId={targetAttrID}
+          labelledBy="bulk-update-attribute-label"
           choices={targetChoices ?? undefined}
         />
       </Box>

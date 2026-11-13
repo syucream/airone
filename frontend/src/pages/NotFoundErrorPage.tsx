@@ -22,7 +22,7 @@ export const NotFoundErrorPage: FC = () => {
         <Typography
           id="sorry_notfound"
           variant="h1"
-          color="#B0BEC5"
+          color="text.secondary"
           fontWeight="bold"
         >
           404 |ω·`)

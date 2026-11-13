@@ -28,7 +28,7 @@ exports[`EditUserPage > should match snapshot 1`] = `
                     class="MuiBreadcrumbs-li"
                   >
                     <a
-                      class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
+                      class="MuiTypography-root MuiTypography-body1 css-1fh40yg-MuiTypography-root"
                       data-discover="true"
                       href="/ui/"
                     >
@@ -45,7 +45,7 @@ exports[`EditUserPage > should match snapshot 1`] = `
                     class="MuiBreadcrumbs-li"
                   >
                     <a
-                      class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
+                      class="MuiTypography-root MuiTypography-body1 css-1fh40yg-MuiTypography-root"
                       data-discover="true"
                       href="/ui/users"
                     >
@@ -224,7 +224,7 @@ exports[`EditUserPage > should match snapshot 1`] = `
                               <input
                                 aria-invalid="false"
                                 class="MuiInputBase-input MuiOutlinedInput-input css-16wblaj-MuiInputBase-input-MuiOutlinedInput-input"
-                                id="_r_5_"
+                                id="_r_6_"
                                 name="username"
                                 placeholder="ユーザ名を入力してください"
                                 type="text"
@@ -274,7 +274,7 @@ exports[`EditUserPage > should match snapshot 1`] = `
                             <input
                               aria-invalid="false"
                               class="MuiInputBase-input MuiOutlinedInput-input css-16wblaj-MuiInputBase-input-MuiOutlinedInput-input"
-                              id="_r_6_"
+                              id="_r_7_"
                               name="password"
                               placeholder="パスワードを入力してください"
                               type="password"
@@ -365,7 +365,7 @@ exports[`EditUserPage > should match snapshot 1`] = `
                   class="MuiBreadcrumbs-li"
                 >
                   <a
-                    class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
+                    class="MuiTypography-root MuiTypography-body1 css-1fh40yg-MuiTypography-root"
                     data-discover="true"
                     href="/ui/"
                   >
@@ -382,7 +382,7 @@ exports[`EditUserPage > should match snapshot 1`] = `
                   class="MuiBreadcrumbs-li"
                 >
                   <a
-                    class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
+                    class="MuiTypography-root MuiTypography-body1 css-1fh40yg-MuiTypography-root"
                     data-discover="true"
                     href="/ui/users"
                   >
@@ -561,7 +561,7 @@ exports[`EditUserPage > should match snapshot 1`] = `
                             <input
                               aria-invalid="false"
                               class="MuiInputBase-input MuiOutlinedInput-input css-16wblaj-MuiInputBase-input-MuiOutlinedInput-input"
-                              id="_r_5_"
+                              id="_r_6_"
                               name="username"
                               placeholder="ユーザ名を入力してください"
                               type="text"
@@ -611,7 +611,7 @@ exports[`EditUserPage > should match snapshot 1`] = `
                           <input
                             aria-invalid="false"
                             class="MuiInputBase-input MuiOutlinedInput-input css-16wblaj-MuiInputBase-input-MuiOutlinedInput-input"
-                            id="_r_6_"
+                            id="_r_7_"
                             name="password"
                             placeholder="パスワードを入力してください"
                             type="password"

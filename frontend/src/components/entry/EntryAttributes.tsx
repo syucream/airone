@@ -102,14 +102,17 @@ export const EntryAttributes: FC<Props> = ({
               key={attr.schema.name}
               highlighted={triggeredAttrIds.has(attr.schema.id)}
             >
-              <AttrNameTableCell>
+              <AttrNameTableCell component="th" scope="row">
                 <AttrNameBox>
                   {triggeredAttrIds.has(attr.schema.id) ? (
                     <Tooltip
                       title={t("entry.attributes.triggerTooltip")}
+                      describeChild
                       placement="top"
                     >
-                      <Link href={triggersPath()}>{attr.schema.name}</Link>
+                      <Link href={triggersPath()} color="primary.dark">
+                        {attr.schema.name}
+                      </Link>
                     </Tooltip>
                   ) : (
                     attr.schema.name
@@ -133,7 +136,11 @@ export const EntryAttributes: FC<Props> = ({
               <AttrValueTableCell>
                 {attr.isReadable ? (
                   <AttributeValue
-                    attrInfo={{ type: attr.type, value: attr.value }}
+                    attrInfo={{
+                      name: attr.schema.name,
+                      type: attr.type,
+                      value: attr.value,
+                    }}
                   />
                 ) : (
                   <Typography>Permission denied.</Typography>

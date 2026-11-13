@@ -32,6 +32,10 @@ export const triggerMessages = defineMessages({
     "trigger.edit.columnValue": "値",
 
     // Repeatable condition / action rows
+    "trigger.form.conditionValueLabel": "{{row}}行目の条件の値",
+    "trigger.form.negateCondition": "{{row}}行目の条件を反転",
+    "trigger.form.actionValueLabel":
+      "{{row}}行目のアクションの{{value}}件目の値",
     "trigger.form.appendCondition": "条件を追加",
     "trigger.form.insertConditionBefore": "{{row}}行目の前に条件を追加",
     "trigger.form.deleteCondition": "{{row}}行目の条件を削除",
@@ -73,6 +77,10 @@ export const triggerMessages = defineMessages({
     "trigger.edit.columnValue": "Value",
 
     // Repeatable condition / action rows
+    "trigger.form.conditionValueLabel": "Value for condition in row {{row}}",
+    "trigger.form.negateCondition": "Negate condition in row {{row}}",
+    "trigger.form.actionValueLabel":
+      "Value {{value}} for action in row {{row}}",
     "trigger.form.appendCondition": "Add condition",
     "trigger.form.insertConditionBefore":
       "Insert a condition before row {{row}}",

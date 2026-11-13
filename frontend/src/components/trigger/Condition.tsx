@@ -64,12 +64,22 @@ const ConditionValueAsString: FC<PropsConditionValueComponent> = ({
   index,
   control,
 }) => {
+  const { t } = useTranslation();
   return (
     <Controller
       name={`conditions.${index}.strCond`}
       control={control}
       render={({ field }) => (
-        <TextField {...field} variant="standard" fullWidth />
+        <TextField
+          {...field}
+          variant="standard"
+          fullWidth
+          inputProps={{
+            "aria-label": t("trigger.form.conditionValueLabel", {
+              row: index + 1,
+            }),
+          }}
+        />
       )}
     />
   );
@@ -79,6 +89,7 @@ const ConditionValueAsBoolean: FC<PropsConditionValueComponent> = ({
   index,
   control,
 }) => {
+  const { t } = useTranslation();
   return (
     <Controller
       name={`conditions.${index}.boolCond`}
@@ -87,6 +98,11 @@ const ConditionValueAsBoolean: FC<PropsConditionValueComponent> = ({
         <Checkbox
           checked={field.value}
           onChange={(e) => field.onChange(e.target.checked)}
+          inputProps={{
+            "aria-label": t("trigger.form.conditionValueLabel", {
+              row: index + 1,
+            }),
+          }}
         />
       )}
     />
@@ -128,6 +144,7 @@ const ConditionValueAsName: FC<PropsConditionObjectValueComponent> = ({
   control,
   attrId,
 }) => {
+  const { t } = useTranslation();
   return (
     <NamedObjectBox>
       <FlexBox>
@@ -136,7 +153,16 @@ const ConditionValueAsName: FC<PropsConditionObjectValueComponent> = ({
             name={`conditions.${index}.strCond`}
             control={control}
             render={({ field }) => (
-              <TextField {...field} variant="standard" fullWidth />
+              <TextField
+                {...field}
+                variant="standard"
+                fullWidth
+                inputProps={{
+                  "aria-label": t("trigger.form.conditionValueLabel", {
+                    row: index + 1,
+                  }),
+                }}
+              />
             )}
           />
         </NameBox>
@@ -248,6 +274,11 @@ export const Condition: FC<Props> = ({ index, control, remove, entity }) => {
             <Checkbox
               checked={field.value}
               onChange={(e) => field.onChange(e.target.checked)}
+              inputProps={{
+                "aria-label": t("trigger.form.negateCondition", {
+                  row: index + 1,
+                }),
+              }}
             />
           )}
         />

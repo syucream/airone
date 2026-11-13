@@ -2,6 +2,8 @@ import { defineMessages } from "../defineMessages";
 
 export const entityMessages = defineMessages({
   ja: {
+    "entity.form.addIsolationRule": "参照制限ルールを追加",
+    "entity.form.addWebhook": "Webhookを追加",
     // Entity list
     "entity.list.pageTitle": "モデル一覧",
     "entity.list.searchPlaceholder": "モデルを絞り込む",
@@ -177,6 +179,10 @@ export const entityMessages = defineMessages({
     "entity.form.appendAttribute": "属性を追加",
     "entity.form.insertAttributeBefore": "{{row}}行目の前に属性を追加",
     "entity.form.appendIsolationRule": "設定を追加",
+    "entity.form.isolationPreventAll":
+      "参照制限ルール{{row}}ですべてのモデルを対象にする",
+    "entity.form.negateIsolationCondition":
+      "参照制限ルール{{rule}}の条件{{condition}}を反転",
     "entity.form.insertIsolationRuleBefore": "{{row}}行目の前に設定を追加",
     "entity.form.deleteIsolationRule": "{{row}}行目の設定を削除",
     "entity.form.appendIsolationCondition": "条件を追加",
@@ -185,6 +191,8 @@ export const entityMessages = defineMessages({
     "entity.form.deleteIsolationCondition": "{{row}}件目の条件を削除",
   },
   en: {
+    "entity.form.addIsolationRule": "Add reference restriction rule",
+    "entity.form.addWebhook": "Add webhook",
     // Entity list
     "entity.list.pageTitle": "Entities",
     "entity.list.searchPlaceholder": "Filter entities",
@@ -368,6 +376,10 @@ export const entityMessages = defineMessages({
     "entity.form.insertAttributeBefore":
       "Insert an attribute before row {{row}}",
     "entity.form.appendIsolationRule": "Add setting",
+    "entity.form.isolationPreventAll":
+      "Apply isolation rule {{row}} to all models",
+    "entity.form.negateIsolationCondition":
+      "Negate condition {{condition}} in isolation rule {{rule}}",
     "entity.form.insertIsolationRuleBefore":
       "Insert a setting before row {{row}}",
     "entity.form.deleteIsolationRule": "Delete setting in row {{row}}",
