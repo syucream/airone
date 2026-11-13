@@ -103,13 +103,15 @@ class User(AbstractUser):
     def can_reset_password(self) -> bool:
         """Whether this account may go through the password reset flow.
 
-        Only an active local account with a real, usable password may be reset.
+        Reset must be enabled and the account must be active, local, and
+        have a real, usable password.
         Accounts without a local password (LDAP, SSO, imported and service
         users) are ineligible. Django's has_usable_password() reports an empty
         password as usable, hence the explicit emptiness check.
         """
         return (
-            self.is_active
+            not settings.AIRONE["PASSWORD_RESET_DISABLED"]
+            and self.is_active
             and self.authenticate_type == User.AuthenticateType.AUTH_TYPE_LOCAL
             and bool(self.password)
             and self.has_usable_password()

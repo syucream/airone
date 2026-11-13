@@ -3,7 +3,6 @@ from datetime import timedelta
 from typing import Any, cast
 
 from django.contrib.auth import views as auth_views
-from django.contrib.auth.forms import PasswordResetForm
 from django.core.exceptions import ObjectDoesNotExist
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.http.response import JsonResponse
@@ -320,19 +319,7 @@ class PasswordReset(auth_views.PasswordResetView):
     template_name = "password_reset_form.html"
     form_class = UsernameBasedPasswordResetForm  # type: ignore[assignment]
 
-    def form_valid(self, form: PasswordResetForm) -> HttpResponse:
-        # additionally validate if the user can reset its password
-        username = form.cleaned_data["username"]
-        user = User.objects.filter(username=username).first()
-        if not user:
-            return HttpResponse("user does not exist", status=400)
-        if user.authenticate_type != User.AuthenticateType.AUTH_TYPE_LOCAL:
-            return HttpResponse(
-                "This user is authenticated without AirOne local way(like LDAP)."
-                "Please confirm your authenticate information.",
-                status=400,
-            )
-
+    def form_valid(self, form: UsernameBasedPasswordResetForm) -> HttpResponse:
         # Build the reset link from settings-derived parts instead of the
         # client-controlled Host header (reset-link poisoning, CWE-640).
         url_parts = get_canonical_url_parts(self.request)
