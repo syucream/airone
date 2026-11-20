@@ -1,7 +1,13 @@
 /**
  */
 
-import { renderHook, act, screen } from "@testing-library/react";
+import {
+  renderHook,
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { SnackbarProvider } from "notistack";
 import { FC, ReactNode } from "react";
 
@@ -84,7 +90,114 @@ describe("useJobCompletionNotification", () => {
     secondTab.unmount();
   });
 
-  test("configuration export downloads automatically and keeps a download link", async () => {
+  test("claims a completed export inside Web Locks when two tabs see it finish", async () => {
+    const previousLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    const pending: Array<() => void> = [];
+    const request = vi.fn(
+      (_name: string, callback: () => void) =>
+        new Promise<void>((resolve) => {
+          pending.push(() => {
+            callback();
+            resolve();
+          });
+        }),
+    );
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: { request },
+    });
+
+    try {
+      const job = makeJob({
+        id: 307,
+        operation: JobOperations.EXPORT_ENTRY_V2,
+        status: JobStatuses.PROCESSING,
+      });
+      const createTab = () =>
+        renderHook(
+          ({ recentJobs }) => useJobCompletionNotification(recentJobs),
+          { wrapper, initialProps: { recentJobs: [job] } },
+        );
+      const firstTab = createTab();
+      const secondTab = createTab();
+      const completed = { recentJobs: [{ ...job, status: JobStatuses.DONE }] };
+      firstTab.rerender(completed);
+      secondTab.rerender(completed);
+
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+      await act(async () => {
+        for (const callback of pending) callback();
+      });
+      expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+      expect(
+        vi.mocked(HTMLAnchorElement.prototype.click).mock.contexts[0],
+      ).toHaveAttribute("download", "");
+    } finally {
+      if (previousLocks)
+        Object.defineProperty(navigator, "locks", previousLocks);
+      else Reflect.deleteProperty(navigator, "locks");
+    }
+  });
+
+  test("continues to download completed exports after stored download history is corrupted", () => {
+    localStorage.setItem("job__auto_downloaded_export_ids", "{broken json");
+    const job = makeJob({
+      id: 308,
+      operation: JobOperations.EXPORT_ENTRY_V2,
+      status: JobStatuses.PROCESSING,
+    });
+    const { rerender } = renderHook(
+      ({ recentJobs }) => useJobCompletionNotification(recentJobs),
+      { wrapper, initialProps: { recentJobs: [job] } },
+    );
+
+    rerender({ recentJobs: [{ ...job, status: JobStatuses.DONE }] });
+
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+  });
+
+  test("notifies a new completion after the stored notification history is corrupted", async () => {
+    localStorage.setItem("job__notified_ids", "{broken json");
+    const job = makeJob({
+      id: 309,
+      operation: JobOperations.EXPORT_ENTRY_V2,
+      status: JobStatuses.PROCESSING,
+    });
+    const { rerender } = renderHook(
+      ({ recentJobs }) => useJobCompletionNotification(recentJobs),
+      { wrapper, initialProps: { recentJobs: [job] } },
+    );
+
+    rerender({ recentJobs: [{ ...job, status: JobStatuses.DONE }] });
+
+    expect(
+      await screen.findByRole("link", { name: "ダウンロード" }),
+    ).toHaveAttribute("href", "/job/api/v2/309/download?encode=utf-8");
+  });
+
+  test("does not auto-download a completed export created at the instant the header mounts", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      const job = makeJob({
+        id: 310,
+        operation: JobOperations.EXPORT_ENTRY_V2,
+        status: JobStatuses.DONE,
+      });
+
+      renderHook(() => useJobCompletionNotification([job]), { wrapper });
+
+      expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+      expect(
+        screen.queryByRole("link", { name: "ダウンロード" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("downloads the configuration and dismisses its notification when using the download link", async () => {
     const job = makeJob({
       id: 302,
       operation: JobOperations.EXPORT_CONFIGURATION_V2,
@@ -98,9 +211,18 @@ describe("useJobCompletionNotification", () => {
     );
     rerender({ recentJobs: [{ ...job, status: JobStatuses.DONE }] });
     expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
-    expect(
-      await screen.findByRole("link", { name: /ダウンロード|Download/ }),
-    ).toHaveAttribute("href", "/job/api/v2/302/download?encode=utf-8");
+    const download = await screen.findByRole("link", {
+      name: /ダウンロード|Download/,
+    });
+    expect(download).toHaveAttribute(
+      "href",
+      "/job/api/v2/302/download?encode=utf-8",
+    );
+    download.addEventListener("click", (event) => event.preventDefault(), {
+      once: true,
+    });
+    fireEvent.click(download);
+    await waitFor(() => expect(download).not.toBeInTheDocument());
   });
 
   test.each([

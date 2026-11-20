@@ -1,11 +1,13 @@
 import { vi } from "vitest";
 
 import {
+  fetchImportPreviewPage,
   ImportPreviewFailure,
   waitForImportPreview,
   waitForImportPreviews,
 } from "./ImportPreviewJob";
 
+import { ImportPreviewRow } from "components/common/ImportPreview";
 import i18n from "i18n/config";
 import { JobStatuses } from "services/Constants";
 
@@ -132,6 +134,43 @@ describe("waitForImportPreview", () => {
     expect(mockGetJob).not.toHaveBeenCalled();
   });
 
+  test("reports empty progress for a job without status or text and still reads its preview", async () => {
+    mockGetJob
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ status: JobStatuses.DONE });
+    mockGetImportPreview.mockResolvedValue({ rows: [] });
+    const onProgress = vi.fn();
+
+    await expect(waitForImportPreview(7, { onProgress })).resolves.toEqual({
+      rows: [],
+    });
+
+    expect(onProgress).toHaveBeenCalledExactlyOnceWith("");
+    expect(mockGetJob).toHaveBeenCalledTimes(2);
+  });
+
+  test("does not fetch a finished preview after the caller abandons an active job", async () => {
+    mockGetJob
+      .mockResolvedValueOnce({
+        status: JobStatuses.PROCESSING,
+        text: "Preparing rows",
+      })
+      .mockResolvedValue({ status: JobStatuses.DONE });
+    let abandoned = false;
+
+    await expect(
+      waitForImportPreview(7, {
+        isAbandoned: () => abandoned,
+        onProgress: () => {
+          abandoned = true;
+        },
+      }),
+    ).rejects.toThrow(new ImportPreviewFailure("変更内容の確認を中止しました"));
+
+    expect(mockGetJob).toHaveBeenCalledExactlyOnceWith(7);
+    expect(mockGetImportPreview).not.toHaveBeenCalled();
+  });
+
   describe("English", () => {
     afterEach(async () => {
       await i18n.changeLanguage("ja");
@@ -164,5 +203,71 @@ describe("waitForImportPreview", () => {
         new ImportPreviewFailure("Cancelled previewing changes"),
       );
     });
+  });
+});
+
+describe("fetchImportPreviewPage", () => {
+  test("requests the filtered page from each job and keeps whole-file counts when one page is empty", async () => {
+    mockGetImportPreview.mockReset();
+    const row: ImportPreviewRow = {
+      index: 4,
+      kind: "Item",
+      name: "Failed row",
+      action: "error",
+      reason: "invalid_value",
+      changes: [],
+      willInvokeTrigger: false,
+    };
+    mockGetImportPreview
+      .mockResolvedValueOnce({
+        summary: {
+          created: 2,
+          updated: 0,
+          unchanged: 0,
+          skipped: 2,
+          errored: 1,
+          total: 5,
+        },
+        count: 3,
+        truncated: true,
+        rows: [row],
+      })
+      .mockResolvedValueOnce({
+        summary: {
+          created: 0,
+          updated: 1,
+          unchanged: 2,
+          skipped: 0,
+          errored: 0,
+          total: 3,
+        },
+        count: 0,
+        truncated: false,
+        rows: [],
+      });
+
+    await expect(
+      fetchImportPreviewPage([7, 8], {
+        action: ["skip", "error"],
+        offset: 2,
+        limit: 1,
+      }),
+    ).resolves.toEqual({
+      summary: {
+        created: 2,
+        updated: 1,
+        unchanged: 2,
+        skipped: 2,
+        errored: 1,
+        total: 8,
+      },
+      count: 3,
+      truncated: true,
+      rows: [row],
+    });
+    const query = { action: "skip,error", offset: 2, limit: 1 };
+    expect(mockGetImportPreview).toHaveBeenCalledTimes(2);
+    expect(mockGetImportPreview).toHaveBeenCalledWith(7, query);
+    expect(mockGetImportPreview).toHaveBeenCalledWith(8, query);
   });
 });
