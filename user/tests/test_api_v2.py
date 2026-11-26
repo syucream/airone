@@ -15,7 +15,7 @@ from rest_framework import status
 from rest_framework.authtoken.models import Token
 
 from airone.lib.acl import ACLType
-from airone.lib.test import AironeViewTest, DisableStderr, load_export_payload, with_airone_settings
+from airone.lib.test import AironeViewTest, DisableStderr, load_export_payload
 from airone.lib.types import (
     AttrType,
 )
@@ -605,7 +605,8 @@ class ViewTest(AironeViewTest):
         self.assertTrue(isinstance(obj, list))
         self.assertEqual(len(obj), 3)
 
-    @mock.patch("user.api_v2.views.EmailMultiAlternatives")
+    @mock.patch("user.forms.EmailMultiAlternatives")
+    @override_settings(ALLOWED_HOSTS=["pagoda.example.com", "testserver"])
     def test_password_reset(self, mock_email):
         user = self._create_user("user")
 
@@ -619,7 +620,7 @@ class ViewTest(AironeViewTest):
 
         mock_email.assert_called_once()
 
-    @mock.patch("user.api_v2.views.EmailMultiAlternatives")
+    @mock.patch("user.forms.EmailMultiAlternatives")
     def test_password_reset_does_not_email_ineligible_users(self, mock_email):
         users = [
             User.objects.create(username="empty-password", email="empty@example.com"),
@@ -632,7 +633,8 @@ class ViewTest(AironeViewTest):
                     json.dumps({"username": user.username}),
                     "application/json",
                 )
-                self.assertEqual(resp.status_code, 400)
+                # eligibility is not disclosed: every valid request is acknowledged
+                self.assertEqual(resp.status_code, 200)
 
         mock_email.assert_not_called()
 
