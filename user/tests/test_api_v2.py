@@ -15,7 +15,7 @@ from rest_framework import status
 from rest_framework.authtoken.models import Token
 
 from airone.lib.acl import ACLType
-from airone.lib.test import AironeViewTest, DisableStderr, load_export_payload, with_airone_settings
+from airone.lib.test import AironeViewTest, DisableStderr, load_export_payload
 from airone.lib.types import (
     AttrType,
 )
@@ -605,7 +605,8 @@ class ViewTest(AironeViewTest):
         self.assertTrue(isinstance(obj, list))
         self.assertEqual(len(obj), 3)
 
-    @mock.patch("user.api_v2.views.EmailMultiAlternatives")
+    @mock.patch("user.forms.EmailMultiAlternatives")
+    @override_settings(ALLOWED_HOSTS=["pagoda.example.com", "testserver"])
     def test_password_reset(self, mock_email):
         user = self._create_user("user")
 
@@ -619,7 +620,7 @@ class ViewTest(AironeViewTest):
 
         mock_email.assert_called_once()
 
-    @mock.patch("user.api_v2.views.EmailMultiAlternatives")
+    @mock.patch("user.forms.EmailMultiAlternatives")
     def test_password_reset_does_not_email_ineligible_users(self, mock_email):
         users = [
             User.objects.create(username="empty-password", email="empty@example.com"),
@@ -632,7 +633,8 @@ class ViewTest(AironeViewTest):
                     json.dumps({"username": user.username}),
                     "application/json",
                 )
-                self.assertEqual(resp.status_code, 400)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json(), {"username": user.username})
 
         mock_email.assert_not_called()
 
@@ -680,21 +682,19 @@ class ViewTest(AironeViewTest):
         of trusting the client-controlled Host header.
         """
         user = self._create_user("user")
-        params = {
-            "username": user.username,
-        }
         # mail.outbox is not cleared between tests in the same run
         mail.outbox = []
         with override_settings(ALLOWED_HOSTS=["*"]):
-            with DisableStderr():
-                resp = self.client.post(
-                    "/user/api/v2/password_reset",
-                    json.dumps(params),
-                    "application/json",
-                    HTTP_HOST="attacker.example",
-                )
+            for username in (user.username, "unknown"):
+                with self.subTest(username=username), DisableStderr():
+                    resp = self.client.post(
+                        "/user/api/v2/password_reset",
+                        json.dumps({"username": username}),
+                        "application/json",
+                        HTTP_HOST="attacker.example",
+                    )
+                    self.assertEqual(resp.status_code, 500)
 
-        self.assertEqual(resp.status_code, 500)
         # the 500 also triggers Django's AdminEmailHandler error report, so
         # only assert that no reset email reached the victim's address
         victim_email = user.email
