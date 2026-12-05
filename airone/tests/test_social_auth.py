@@ -1,7 +1,7 @@
 from unittest.mock import Mock
 
 from django.test import TestCase
-from social_core.exceptions import AuthForbidden
+from social_core.exceptions import AuthPolicyError
 from social_core.pipeline.social_auth import associate_user, social_user
 from social_django.models import UserSocialAuth
 
@@ -60,7 +60,7 @@ class SocialAuthTest(TestCase):
                 if associated:
                     UserSocialAuth.objects.create(user=user, provider="saml", uid="idp:other")
                 before = UserSocialAuth.objects.count()
-                with self.assertRaises(AuthForbidden):
+                with self.assertRaises(AuthPolicyError):
                     self.run_pipeline()
                 user.refresh_from_db()
                 self.assertEqual(user.email, "original@example.com")
@@ -72,7 +72,7 @@ class SocialAuthTest(TestCase):
 
     def test_authenticated_user_cannot_link_new_identity(self):
         user = User.objects.create(username="logged-in")
-        with self.assertRaises(AuthForbidden):
+        with self.assertRaises(AuthPolicyError):
             self.run_pipeline(user=user)
         self.assertFalse(UserSocialAuth.objects.exists())
         self.assertEqual(User.objects.count(), 1)
@@ -86,5 +86,5 @@ class SocialAuthTest(TestCase):
         user = User.objects.create(username="logged-in")
         other = User.objects.create(username="other")
         social = UserSocialAuth.objects.create(user=other, provider="saml", uid="idp:other")
-        with self.assertRaises(AuthForbidden):
+        with self.assertRaises(AuthPolicyError):
             create_user(self.details, user=user, social=social, backend=self.backend)
