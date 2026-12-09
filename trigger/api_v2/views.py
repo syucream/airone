@@ -7,6 +7,8 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from airone.lib.acl import ACLReader, ACLType
+from entity.models import Entity
 from trigger.api_v2.serializers import (
     TriggerParentCreateSerializer,
     TriggerParentSerializer,
@@ -22,6 +24,20 @@ class TriggerPermission(BasePermission):
         if user.is_readonly and view.action in ["create", "update", "destroy"]:
             return False
         return True
+
+    def has_object_permission(self, request: Request, view: Any, obj: TriggerParent) -> bool:
+        # A trigger rewrites entries of its Entity, so changing it needs the same
+        # permission as changing the Entity itself (EntityAPI update).
+        permissions = {
+            "retrieve": ACLType.Readable,
+            "update": ACLType.Writable,
+            "destroy": ACLType.Writable,
+        }
+        permission = permissions.get(view.action)
+        if not permission:
+            return True
+
+        return cast(User, request.user).has_permission(obj.entity, permission)
 
 
 class TriggerAPI(viewsets.ModelViewSet[TriggerParent]):
@@ -46,16 +62,33 @@ class TriggerAPI(viewsets.ModelViewSet[TriggerParent]):
         if filter_entity_id:
             filters["entity__id"] = filter_entity_id
 
-        return TriggerParent.objects.filter(**filters)
+        queryset = TriggerParent.objects.filter(**filters)
+
+        # Schema generation calls this without an authenticated user.
+        user = self.request.user
+        if not isinstance(user, User):
+            return queryset.none()
+        if user.is_superuser:
+            return queryset
+
+        # Only expose triggers whose Entity is readable. Checking the distinct Entities
+        # with one role snapshot keeps the cost independent of the number of triggers.
+        reader = ACLReader(user)
+        readable_entity_ids = [
+            entity.id
+            for entity in Entity.objects.filter(id__in=queryset.values("entity_id"))
+            if reader.has_permission(entity, ACLType.Readable)
+        ]
+        return queryset.filter(entity_id__in=readable_entity_ids)
 
     def destroy(self, request: Request, pk: int | str) -> Response:
-        trigger_parent = TriggerParent.objects.filter(pk=pk).last()
-        if trigger_parent:
-            # delete TriggerConditions, TriggerActions and TriggerActionValues that
-            # are related with this TriggerParent
-            trigger_parent.clear()
+        trigger_parent = self.get_object()
 
-            # delete this TriggerParent
-            trigger_parent.delete()
+        # delete TriggerConditions, TriggerActions and TriggerActionValues that
+        # are related with this TriggerParent
+        trigger_parent.clear()
+
+        # delete this TriggerParent
+        trigger_parent.delete()
 
         return Response(status=status.HTTP_204_NO_CONTENT)

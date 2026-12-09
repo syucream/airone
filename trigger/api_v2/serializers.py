@@ -3,8 +3,9 @@ from typing import Any, TypedDict
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from airone.lib.acl import ACLType
 from airone.lib.drf import (
     InvalidValueError,
 )
@@ -163,6 +164,17 @@ class TriggerParentBaseSerializer(serializers.ModelSerializer[TriggerParent]):
         if not entity:
             raise ValidationError("Invalid entity_id(%s) was specified" % data["entity_id"])
 
+        # Updating keeps the trigger on its own Entity, so its attrs must be checked
+        # against that Entity rather than against an arbitrary one in the request.
+        if self.instance is not None and self.instance.entity_id != entity.id:
+            raise ValidationError("entity_id cannot be changed on an existing trigger")
+
+        # A trigger rewrites entries of its Entity, so it requires the same permission
+        # as changing the Entity itself (EntityAPI update).
+        user = self.context["request"].user
+        if not user.has_permission(entity, ACLType.Writable):
+            raise PermissionDenied("Does not have permission to configure triggers of this entity")
+
         # Element in conditions and actions is necessary at least one
         if not data["conditions"] or not data["actions"]:
             raise InvalidValueError(
@@ -171,8 +183,9 @@ class TriggerParentBaseSerializer(serializers.ModelSerializer[TriggerParent]):
 
         # This checks each EntityAttrs in parameters are Entity's one of data["entity_id"]
         for key in ["conditions", "actions"]:
-            attr_id_list = [x["attr_id"] for x in data[key]]
-            if not EntityAttr.objects.filter(id__in=attr_id_list, parent_entity=entity).exists():
+            attr_ids = {x["attr_id"] for x in data[key]}
+            owned = EntityAttr.objects.filter(id__in=attr_ids, parent_entity=entity).count()
+            if owned != len(attr_ids):
                 raise InvalidValueError(
                     "%s.attr_id contains non EntityAttr of specified Entity" % key
                 )
