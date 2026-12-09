@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.serializers import Serializer
 from rest_framework.views import APIView
 
-from airone.lib.access import Access, AccessPolicyMixin, Ref, acl_scope, body_ref
+from airone.lib.access import Access, AccessPolicyMixin, DataRef, acl_scope, data_ref
 from airone.lib.acl import ACLType
 from airone.lib.drf import ObjectNotExistsError
 from airone.lib.text import normalize_search_text
@@ -43,14 +43,14 @@ class CategorySearchFilter(filters.SearchFilter):
         ]
 
 
-_LISTED_MODELS = body_ref(Entity, ACLType.Writable, "models", item_key="id")
+_LISTED_MODELS = data_ref(Entity, ACLType.Writable, "models", item_key="id")
 
 
-def _changed_models(request: Request, view: Any) -> Iterable[Entity]:
+def _changed_models(data: Any, view: Any) -> Iterable[Entity]:
     """Models an update attaches or detaches; the ones left in place are not edited."""
     category: Category = view.get_object()
     current = set(category.models.filter(is_active=True))
-    listed = set(_LISTED_MODELS.resolve(request, view))
+    listed = set(_LISTED_MODELS.resolve(data, view))
     return cast("set[Entity]", listed) ^ current
 
 
@@ -66,10 +66,12 @@ class CategoryAPI(AccessPolicyMixin, viewsets.ModelViewSet[Category]):
         "list": Access.listing(scope=_READABLE),
         "retrieve": Access.object(ACLType.Readable, scope=_READABLE),
         "create": Access.collection(
-            refs=[_LISTED_MODELS], reason="any writer may create; attaching edits the models"
+            data_refs=[_LISTED_MODELS], reason="any writer may create; attaching edits the models"
         ),
         "update": Access.object(
-            ACLType.Writable, scope=_READABLE, refs=[Ref(ACLType.Writable, _changed_models)]
+            ACLType.Writable,
+            scope=_READABLE,
+            data_refs=[DataRef(ACLType.Writable, _changed_models)],
         ),
         "destroy": Access.object(ACLType.Full, scope=_READABLE),
     }

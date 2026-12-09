@@ -9,7 +9,7 @@ listed is refused.
             "list": Access.listing(scope=acl_scope("entity")),
             "retrieve": Access.object(ACLType.Readable, via=lambda t: t.entity),
             "create": Access.collection(
-                refs=[body_ref(Entity, ACLType.Writable, "entity_id")],
+                data_refs=[data_ref(Entity, ACLType.Writable, "entity_id")],
                 reason="governed by the model named in the body",
             ),
         }
@@ -24,7 +24,7 @@ from functools import wraps
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django.db.models import Model, QuerySet
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 from rest_framework.request import Request
 from rest_framework.views import APIView
@@ -37,17 +37,32 @@ if TYPE_CHECKING:
     from user.models import User
 
 RefResolver = Callable[[Request, Any], Iterable["ACLBase"]]
+DataRefResolver = Callable[[Any, Any], Iterable["ACLBase"]]
 Scope = Callable[["User", QuerySet[Any]], QuerySet[Any]]
 
 _DECIDED = "_access_policy_decided"
+_DATA_CHECKED = "_access_policy_data_checked"
 
 
 @dataclass(frozen=True)
 class Ref:
-    """Objects, other than the one in the URL, that the request touches."""
+    """Objects the URL names, other than the one ``view.get_object()`` returns."""
 
     level: ACLType
     resolve: RefResolver
+
+
+@dataclass(frozen=True)
+class DataRef:
+    """Objects the request body names.
+
+    Resolved from the serializer's validated data, never from the raw body: the
+    two can disagree (a form-encoded nested list has no top-level key), and what
+    gets saved is the validated data.
+    """
+
+    level: ACLType
+    resolve: DataRefResolver
 
 
 @dataclass(frozen=True)
@@ -58,6 +73,7 @@ class Access:
     on_object: bool = False
     via: Callable[[Any], "ACLBase"] | None = None
     refs: tuple[Ref, ...] = ()
+    data_refs: tuple[DataRef, ...] = ()
     scope: Scope | None = None
     superuser_only: bool = False
     allow_readonly: bool | None = None
@@ -70,6 +86,7 @@ class Access:
         *,
         via: Callable[[Any], "ACLBase"] | None = None,
         refs: Iterable[Ref] = (),
+        data_refs: Iterable[DataRef] = (),
         scope: Scope | None = None,
         allow_readonly: bool | None = None,
     ) -> "Access":
@@ -84,6 +101,7 @@ class Access:
             on_object=True,
             via=via,
             refs=tuple(refs),
+            data_refs=tuple(data_refs),
             scope=scope,
             allow_readonly=allow_readonly,
         )
@@ -101,10 +119,16 @@ class Access:
         *,
         reason: str,
         refs: Iterable[Ref] = (),
+        data_refs: Iterable[DataRef] = (),
         allow_readonly: bool | None = None,
     ) -> "Access":
-        """An action with no URL object. ``reason`` says why ``refs`` are enough."""
-        return cls(refs=tuple(refs), allow_readonly=allow_readonly, reason=reason)
+        """An action with no URL object. ``reason`` says why the refs are enough."""
+        return cls(
+            refs=tuple(refs),
+            data_refs=tuple(data_refs),
+            allow_readonly=allow_readonly,
+            reason=reason,
+        )
 
     @classmethod
     def superuser(cls) -> "Access":
@@ -116,43 +140,24 @@ class Access:
         return request.method in SAFE_METHODS
 
 
-def _as_id(value: Any) -> int:
-    # A serializer may coerce what we would skip (" 12", 12.0), so anything that
-    # is not plainly an id is refused instead of being left unchecked.
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    if isinstance(value, str) and value.isascii() and value.isdigit():
-        return int(value)
-    raise ValidationError("Invalid object reference was specified")
-
-
-def body_ref(model: type[Model], level: ACLType, key: str, item_key: str | None = None) -> Ref:
-    """Require ``level`` on the ``model`` rows whose ids are in ``request.data[key]``.
+def data_ref(model: type[Model], level: ACLType, key: str, item_key: str | None = None) -> DataRef:
+    """Require ``level`` on the ``model`` rows whose ids are in ``validated_data[key]``.
 
     The value is one id or a list of them; with ``item_key`` it is a list of
-    objects holding the id there. Ids that match nothing grant nothing: rejecting
-    them stays the serializer's job.
+    mappings holding the id there. Ids that match nothing grant nothing:
+    rejecting them stays the serializer's job.
     """
 
-    def resolve(request: Request, view: Any) -> Iterable["ACLBase"]:
-        data = request.data
-        if not isinstance(data, Mapping):
-            raise ValidationError("Request body must be an object")
-        if key not in data or data[key] is None:
+    def resolve(data: Any, view: Any) -> Iterable["ACLBase"]:
+        raw = data.get(key) if isinstance(data, Mapping) else None
+        if raw is None:
             return []
-
-        raw = data[key]
         values = raw if isinstance(raw, list) else [raw]
         if item_key is not None:
-            if not all(isinstance(x, Mapping) and item_key in x for x in values):
-                raise ValidationError("Invalid object reference was specified")
             values = [x[item_key] for x in values]
-        return cast(
-            "Iterable[ACLBase]",
-            model._default_manager.filter(id__in={_as_id(x) for x in values}),
-        )
+        return cast("Iterable[ACLBase]", model._default_manager.filter(id__in=set(values)))
 
-    return Ref(level, resolve)
+    return DataRef(level, resolve)
 
 
 def url_ref(model: type[Model], level: ACLType, kwarg: str = "pk") -> Ref:
@@ -163,9 +168,7 @@ def url_ref(model: type[Model], level: ACLType, kwarg: str = "pk") -> Ref:
     """
 
     def resolve(request: Request, view: Any) -> Iterable["ACLBase"]:
-        return cast(
-            "Iterable[ACLBase]", model._default_manager.filter(id=_as_id(view.kwargs[kwarg]))
-        )
+        return cast("Iterable[ACLBase]", model._default_manager.filter(pk=view.kwargs[kwarg]))
 
     return Ref(level, resolve)
 
@@ -217,10 +220,12 @@ class AccessPolicy(BasePermission):
         if rule.superuser_only:
             return bool(user.is_superuser)
 
-        if rule.on_object:
+        if rule.on_object and not getattr(view, "swagger_fake_view", False):
             # Looked up here, not left to the handler, so a handler that never
-            # calls get_object() is still covered. Runs has_object_permission.
-            view.get_object()
+            # calls get_object() is still covered. Checked here too, because a
+            # custom get_object() may skip check_object_permissions().
+            if not self.has_object_permission(request, view, view.get_object()):
+                return False
 
         for ref in rule.refs:
             for obj in ref.resolve(request, view):
@@ -248,7 +253,11 @@ class AccessPolicyMixin:
     def get_access_action(self) -> str:
         view = cast(Any, self)
         action = getattr(view, "action", None)
-        return str(action or view.request.method.lower())
+        if action:
+            return str(action)
+        # DRF serves HEAD with the GET handler.
+        method = str(view.request.method).lower()
+        return "get" if method == "head" else method
 
     def get_access_rule(self) -> Access | None:
         return self.access_policy.get(self.get_access_action())
@@ -267,7 +276,13 @@ class AccessPolicyMixin:
         # this mixin in the MRO, so overriding them here would be bypassed.
         # Wrap whatever the finished class resolves to instead.
         super().__init_subclass__(**kwargs)
-        for name, wrap in (("get_queryset", _scoped), ("get_object", _memoized)):
+        wrappers = (
+            ("get_queryset", _scoped),
+            ("get_object", _memoized),
+            ("get_serializer", _data_checked),
+            ("finalize_response", _tripwired),
+        )
+        for name, wrap in wrappers:
             method = getattr(cls, name, None)
             if method is not None and not getattr(method, "_access_policy_wrapped", False):
                 setattr(cls, name, wrap(method))
@@ -301,6 +316,55 @@ def _memoized(get_object: Callable[[Any], Any]) -> Callable[[Any], Any]:
         if not hasattr(self, "_access_policy_object"):
             self._access_policy_object = get_object(self)
         return self._access_policy_object
+
+    wrapper._access_policy_wrapped = True  # type: ignore[attr-defined]
+    return wrapper
+
+
+def _data_checked(get_serializer: Callable[..., Any]) -> Callable[..., Any]:
+    @wraps(get_serializer)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        serializer = get_serializer(self, *args, **kwargs)
+        rule: Access | None = self.get_access_rule()
+        if rule is None or not rule.data_refs or "data" not in kwargs:
+            return serializer
+
+        run_validation = serializer.run_validation
+
+        def checked(*v_args: Any, **v_kwargs: Any) -> Any:
+            validated = run_validation(*v_args, **v_kwargs)
+            user = self.request.user
+            for ref in rule.data_refs:
+                for obj in ref.resolve(validated, self):
+                    if not user.has_permission(obj, ref.level):
+                        raise PermissionDenied()
+            setattr(self.request, _DATA_CHECKED, True)
+            return validated
+
+        serializer.run_validation = checked
+        return serializer
+
+    wrapper._access_policy_wrapped = True  # type: ignore[attr-defined]
+    return wrapper
+
+
+def _tripwired(finalize_response: Callable[..., Any]) -> Callable[..., Any]:
+    @wraps(finalize_response)
+    def wrapper(self: Any, request: Any, response: Any, *args: Any, **kwargs: Any) -> Any:
+        # A handler that succeeded without validating through get_serializer()
+        # never had its body references checked. Too late to undo, so be loud.
+        rule: Access | None = self.get_access_rule()
+        if (
+            rule is not None
+            and rule.data_refs
+            and response.status_code < 400
+            and not getattr(request, _DATA_CHECKED, False)
+        ):
+            raise RuntimeError(
+                "%s.%s declares data_refs but never validated its body"
+                % (type(self).__name__, self.get_access_action())
+            )
+        return finalize_response(self, request, response, *args, **kwargs)
 
     wrapper._access_policy_wrapped = True  # type: ignore[attr-defined]
     return wrapper

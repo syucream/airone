@@ -7,7 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from airone.lib.access import Access, AccessPolicyMixin, acl_scope, body_ref
+from airone.lib.access import Access, AccessPolicyMixin, acl_scope, data_ref
 from airone.lib.acl import ACLType
 from entity.models import Entity
 from trigger.api_v2.serializers import (
@@ -23,7 +23,7 @@ def _model_of(trigger: TriggerParent) -> Entity:
 
 
 # A trigger carries no ACL: it is governed by the model it belongs to.
-_NAMED_MODEL = body_ref(Entity, ACLType.Writable, "entity_id")
+_NAMED_MODEL = data_ref(Entity, ACLType.Writable, "entity_id")
 
 
 class TriggerAPI(AccessPolicyMixin, viewsets.ModelViewSet[TriggerParent]):
@@ -32,8 +32,8 @@ class TriggerAPI(AccessPolicyMixin, viewsets.ModelViewSet[TriggerParent]):
     access_policy = {
         "list": Access.listing(scope=acl_scope("entity")),
         "retrieve": Access.object(ACLType.Readable, via=_model_of),
-        "create": Access.collection(refs=[_NAMED_MODEL], reason="governed by the named model"),
-        "update": Access.object(ACLType.Writable, via=_model_of, refs=[_NAMED_MODEL]),
+        "create": Access.collection(data_refs=[_NAMED_MODEL], reason="governed by the named model"),
+        "update": Access.object(ACLType.Writable, via=_model_of, data_refs=[_NAMED_MODEL]),
         "destroy": Access.object(ACLType.Writable, via=_model_of),
     }
     filterset_fields = ["entity__is_active"]

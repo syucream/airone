@@ -54,3 +54,17 @@ class CategoryReferencedModelACLTest(AironeViewTest):
             "application/json",
         )
         self.assertEqual(resp.status_code, 200)
+
+    def test_create_with_unwritable_model_sent_as_form(self):
+        # A nested list arrives as "models[0]id" keys, with no "models" key at all.
+        resp = self.client.post(
+            "/category/api/v2/",
+            {
+                "name": "category",
+                "priority": 0,
+                "models[0]id": self.private_model.id,
+                "models[0]name": self.private_model.name,
+            },
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(self.private_model.categories.count(), 0)

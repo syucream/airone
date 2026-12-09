@@ -3,12 +3,14 @@ from typing import Any
 
 from django.test import SimpleTestCase
 from django.urls import URLPattern, URLResolver, get_resolver
+from rest_framework.generics import GenericAPIView
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework.views import APIView
 
-from airone.lib.access import Access, AccessPolicyMixin, uses_access_policy
+from airone.lib.access import Access, AccessPolicyMixin, DataRef, uses_access_policy
+from airone.lib.acl import ACLType
 from airone.lib.test import AironeTestCase
 from user.models import User
 
@@ -115,6 +117,10 @@ class AccessPolicyInventoryTest(SimpleTestCase):
         )
 
 
+def _nothing(data: Any, view: Any) -> list[Any]:
+    return []
+
+
 class _View(AccessPolicyMixin, APIView):
     access_policy = {
         "get": Access.collection(reason="open to any signed-in user"),
@@ -140,7 +146,25 @@ class _UnguardedView(_View):
     access_policy = {**_View.access_policy, "put": Access.collection(reason="test")}
 
 
+class _NoValidationView(AccessPolicyMixin, GenericAPIView[Any]):
+    # Declares a body reference, then saves without validating through
+    # get_serializer(), so the reference is never checked.
+    access_policy = {
+        "post": Access.collection(reason="test", data_refs=[DataRef(ACLType.Writable, _nothing)])
+    }
+
+    def post(self, request: Request) -> Response:
+        return Response()
+
+
 class AccessPolicyTest(AironeTestCase):
+    def test_unchecked_body_reference_fails_loudly(self) -> None:
+        with self.assertRaises(RuntimeError):
+            self._call(_NoValidationView, "post")
+
+    def test_head_follows_get(self) -> None:
+        self.assertEqual(self._call(_View, "head"), 200)
+
     def _call(self, view_class: type[APIView], method: str, **user_attrs: Any) -> int:
         user = User.objects.create(username="user-%d" % User.objects.count(), **user_attrs)
         request = getattr(APIRequestFactory(), method)("/")
