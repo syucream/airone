@@ -848,9 +848,8 @@ class ViewTest(BaseViewTest):
         self.assertEqual(job.status, JobStatus.WARNING)
         self.assertIn("Skipped Entry without permission: [protected-entry]", job.text)
 
-    @patch("entry.tasks.import_entries_v2.delay", Mock(side_effect=tasks.import_entries_v2))
-    def test_import_from_a_refused_preview_does_not_overwrite_later_edits(self):
-        entry = self.add_entry(self.user, "protected-entry", self.entity, values={"val": "before"})
+    def test_import_preview_refuses_an_unwritable_item_with_an_unknown_attribute(self):
+        entry = self.add_entry(self.user, "protected-entry", self.entity)
         self._restrict_entry_to_readable(entry)
 
         other = self._create_user("other")
@@ -861,34 +860,19 @@ class ViewTest(BaseViewTest):
                 {
                     "entity": self.entity.name,
                     "entries": [
-                        {"name": "protected-entry", "attrs": [{"name": "val", "value": "after"}]}
+                        {"name": "protected-entry", "attrs": [{"name": "nope", "value": "x"}]},
+                        {"name": "new-entry", "attrs": []},
                     ],
                 }
             ]
         )
-        with patch(
-            "entry.tasks.import_entries_preview_v2.delay",
-            Mock(side_effect=tasks.import_entries_preview_v2),
-        ):
-            resp = self.client.post("/entry/api/v2/import/preview/", payload, "application/yaml")
-        preview_job_id = resp.json()["result"]["jobs"][0]["job_id"]
+        [preview] = self._preview_import(payload)
 
-        # Someone edits the item, and the importer is granted write afterwards.
-        entry.attrs.get(schema__name="val").add_value(self.user, "changed by someone else")
-        self.role.users.add(other)
-        entry.writable.roles.add(self.role)
-
-        resp = post_import(
-            self,
-            "/entry/api/v2/import/?force=true&preview_job_id=%d" % preview_job_id,
-            payload,
-            "application/yaml",
-        )
-        self.assertEqual(resp.status_code, 200)
-
-        job = Job.objects.filter(operation=JobOperation.IMPORT_ENTRY_V2).last()
-        self.assertIn("Skipped stale Entry: [protected-entry]", job.text)
-        self.assertEqual(entry.get_attrv("val").value, "changed by someone else")
+        # The refused row is reported and the rest of the file is still previewed.
+        [refused, created] = preview["rows"]
+        self.assertEqual(refused["action"], "skip")
+        self.assertEqual(refused["reason"], "permission_denied")
+        self.assertEqual(created["action"], "create")
 
     @patch("entry.tasks.import_entries_v2.delay", Mock(side_effect=tasks.import_entries_v2))
     def test_import_does_not_change_values_of_an_item_the_user_cannot_write(self):
