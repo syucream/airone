@@ -77,11 +77,14 @@ class TriggerAPI(viewsets.ModelViewSet[TriggerParent]):
 
         # Only expose triggers whose Entity is readable. Checking the distinct Entities
         # with one role snapshot keeps the cost independent of the number of triggers.
-        reader = ACLReader(user)
+        # A detail route checks a single Entity, so it skips loading the role snapshot.
+        has_permission = (
+            user.has_permission if "pk" in self.kwargs else ACLReader(user).has_permission
+        )
         readable_entity_ids = [
             entity.id
             for entity in Entity.objects.filter(id__in=queryset.values("entity_id"))
-            if reader.has_permission(entity, ACLType.Readable)
+            if has_permission(entity, ACLType.Readable)
         ]
         return queryset.filter(entity_id__in=readable_entity_ids)
 
