@@ -19,7 +19,7 @@ from rest_framework.serializers import BaseSerializer
 
 from airone.exceptions import ElasticsearchException
 from airone.lib import custom_view
-from airone.lib.acl import ACLType
+from airone.lib.acl import ACLReader, ACLType
 from airone.lib.drf import (
     DuplicatedObjectExistsError,
     EnvelopeYAMLParser,
@@ -434,7 +434,27 @@ class searchAPI(viewsets.ReadOnlyModelViewSet[Any]):
             limit=limit,
             offset=offset,
         )
-        return list(results["ret_values"])
+
+        # Elasticsearch does not store the requesting user's ACL. Drop hits whose
+        # model or item the user cannot read. Filtering happens after offset/limit
+        # are applied, so a page may hold fewer items than requested.
+        reader = ACLReader(cast("User", self.request.user))
+        entries = Entry.objects.filter(
+            id__in=[int(result["id"]) for result in results["ret_values"]],
+            is_active=True,
+            schema__is_active=True,
+        ).select_related("schema")
+        readable_schemas: dict[int, bool] = {}
+        readable_ids: set[int] = set()
+        for entry in entries:
+            if entry.schema_id not in readable_schemas:
+                readable_schemas[entry.schema_id] = reader.has_permission(
+                    entry.schema, ACLType.Readable
+                )
+            if readable_schemas[entry.schema_id] and reader.has_permission(entry, ACLType.Readable):
+                readable_ids.add(entry.id)
+
+        return [result for result in results["ret_values"] if int(result["id"]) in readable_ids]
 
 
 class EntryNetworkSearchAPI(generics.GenericAPIView[Any]):
