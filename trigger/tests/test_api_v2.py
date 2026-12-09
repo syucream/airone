@@ -819,6 +819,27 @@ class EntityPermissionTest(AironeViewTest):
         )
         self.assertEqual({x.attr.parent_entity for x in self.trigger_parent.actions.all()}, {other})
 
+    def test_failed_move_leaves_trigger_unchanged(self):
+        other = self._create_private_entity("other-book")
+        self.entity.writable.roles.add(self.role)
+        other.writable.roles.add(self.role)
+
+        # A deleted attr still belongs to "other" but is rejected while re-registering.
+        memo = other.attrs.get(name="memo")
+        memo.is_active = False
+        memo.save()
+
+        resp = self.client.put(
+            "/trigger/api/v2/%s" % self.trigger_parent.id,
+            json.dumps(self._params(other)),
+            "application/json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.trigger_parent.refresh_from_db()
+        self.assertEqual(self.trigger_parent.entity, self.entity)
+        self.assertEqual(self._conditions_of(self.trigger_parent), ["initial"])
+        self.assertEqual(self.trigger_parent.actions.count(), 1)
+
     def test_delete_requires_writable_permission_on_entity(self):
         url = "/trigger/api/v2/%s" % self.trigger_parent.id
 

@@ -1,5 +1,6 @@
 from typing import Any, TypedDict
 
+from django.db import transaction
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
@@ -199,6 +200,8 @@ class TriggerParentCreateSerializer(TriggerParentBaseSerializer):
 
 
 class TriggerParentUpdateSerializer(TriggerParentBaseSerializer):
+    # Keep the clear/move/re-register steps all-or-nothing when an input is rejected.
+    @transaction.atomic
     def update(
         self, parent_condition: TriggerParent, validated_data: dict[str, Any]
     ) -> TriggerParent:
