@@ -28,6 +28,10 @@ var show_deleted_entry = function(e) {
   $('#modal_commit_restore').attr('entry_id', entry_id);
   $('#modal_commit_restore').attr('entry_name', $(e.target).text());
 
+  // Clear the deleter info of the previously opened entry. The job search below
+  // only returns the requester's own jobs, so it may find nothing to show here.
+  $('#modal_actual_body table .context_job').empty();
+
   // send a request to get attribute-values of specified entry
   $.ajax({
     type: 'GET',
