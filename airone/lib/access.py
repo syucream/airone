@@ -144,14 +144,16 @@ def data_ref(model: type[Model], level: ACLType, key: str, item_key: str | None 
     """Require ``level`` on the ``model`` rows whose ids are in ``validated_data[key]``.
 
     The value is one id or a list of them; with ``item_key`` it is a list of
-    mappings holding the id there. Ids that match nothing grant nothing:
-    rejecting them stays the serializer's job.
+    mappings holding the id there. A body without ``key`` is refused. Ids that
+    match nothing grant nothing: rejecting them stays the serializer's job.
     """
 
     def resolve(data: Any, view: Any) -> Iterable["ACLBase"]:
+        # Nothing to resolve means nothing was authorized, so refuse instead of
+        # passing: a missing key or a list body must not skip the check.
         raw = data.get(key) if isinstance(data, Mapping) else None
         if raw is None:
-            return []
+            raise PermissionDenied()
         values = raw if isinstance(raw, list) else [raw]
         if item_key is not None:
             values = [x[item_key] for x in values]

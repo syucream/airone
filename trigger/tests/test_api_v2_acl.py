@@ -79,3 +79,13 @@ class TriggerACLTest(AironeViewTest):
         resp = self.client.delete(f"/trigger/api/v2/{self.public_trigger.id}")
         self.assertEqual(resp.status_code, 204)
         self.assertFalse(TriggerParent.objects.filter(id=self.public_trigger.id).exists())
+
+    def test_create_without_naming_a_model(self):
+        params = self._params(self.public_entity)
+        del params["entity_id"]
+
+        resp = self.client.post("/trigger/api/v2/", json.dumps(params), "application/json")
+        # The serializer currently answers 500 here (it reads the key unguarded);
+        # what matters to the policy is that nothing gets created.
+        self.assertGreaterEqual(resp.status_code, 400)
+        self.assertEqual(TriggerParent.objects.count(), 2)
