@@ -292,7 +292,7 @@ class Job(models.Model):
             return False
 
         # When there is dependent job, this re-send a request to run same job
-        if self.dependent_job and not self.dependent_job.is_finished():
+        if self._has_unfinished_predecessor():
             # This delay is needed to prevent sending excessive message to MQ
             # when there are many dependent jobs.
             time.sleep(JOB_CONFIG.RESCHEDULING_DELAY_SECONDS)
@@ -303,6 +303,43 @@ class Job(models.Model):
             return True
         else:
             return False
+
+    def _has_unfinished_predecessor(self) -> bool:
+        if self.dependent_job and not self.dependent_job.is_finished():
+            return True
+
+        if self.target_id is None:
+            return False
+
+        # dependent_job names a single job, chosen when this one was created.
+        # That is not enough to keep jobs on one target in order: a job created
+        # while the first of three is running is given the first as its
+        # dependency, not the second. So wait for every older job of the same
+        # kind that is still alive (see tools/formal/job_model.py).
+        threshold = datetime.now(ZoneInfo(settings.TIME_ZONE)) - timedelta(
+            seconds=self._get_job_timeout()
+        )
+        return Job.objects.filter(
+            target_id=self.target_id,
+            operation=self.operation,
+            id__lt=self.id,
+            status__in=[JobStatus.PREPARING, JobStatus.PROCESSING],
+            updated_at__gt=threshold,
+        ).exists()
+
+    def transition(self, expected: JobStatus, status: JobStatus) -> bool:
+        """Move to ``status`` only if the stored status is still ``expected``.
+
+        This is a single conditional UPDATE, so of several workers (or a worker
+        and a cancel request) racing on one job exactly one wins. Returns
+        whether this call was the winner.
+        """
+        now = datetime.now(ZoneInfo(settings.TIME_ZONE))
+        won = Job.objects.filter(id=self.id, status=expected).update(status=status, updated_at=now)
+        if won:
+            self.status = status
+            self.updated_at = now
+        return bool(won)
 
     def is_timeout(self, with_refresh: bool = True) -> bool:
         if with_refresh:

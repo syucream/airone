@@ -22,8 +22,12 @@ def _handle_task(
     if not job.proceed_if_ready():
         return
 
-    # update Job status from PREPARING to PROCEEDING
-    job.update(JobStatus.PROCESSING)
+    # Claim the Job: PREPARING -> PROCESSING. Losing the claim means another
+    # delivery took it, or it was canceled after the readiness check above.
+    if not job.transition(JobStatus.PREPARING, JobStatus.PROCESSING):
+        if on_cancelled and job.is_canceled():
+            on_cancelled(job)
+        return
 
     try:
         # running Job processing
