@@ -318,6 +318,47 @@ class APITest(AironeViewTest):
                 ],
             )
 
+    def test_get_referred_entries_requires_read_access_to_target(self):
+        user = self.guest_login()
+
+        ref_entity = self.create_entity(user, "RefEntity")
+        ref_entry = self.add_entry(user, "target", ref_entity)
+        other_ref_entity = self.create_entity(user, "OtherRefEntity")
+        other_ref_entry = self.add_entry(user, "target", other_ref_entity)
+        entity = self.create_entity(
+            user,
+            "Entity",
+            attrs=[
+                {"name": "ref", "type": AttrType.OBJECT, "ref": ref_entity},
+                {"name": "other", "type": AttrType.OBJECT, "ref": other_ref_entity},
+            ],
+        )
+        entry = self.add_entry(user, "referrer", entity, values={"ref": ref_entry.id})
+        other_entry = self.add_entry(
+            user, "other_referrer", entity, values={"other": other_ref_entry.id}
+        )
+
+        def referred():
+            resp = self.client.get("/api/v1/entry/referral?entry=target")
+            self.assertEqual(resp.status_code, 200)
+            return {x["id"]: [r["id"] for r in x["referral"]] for x in resp.json()["result"]}
+
+        for obj in (ref_entry, ref_entity):
+            with self.subTest(object=type(obj).__name__):
+                obj.is_public = False
+                obj.save(update_fields=["is_public"])
+                self.assertEqual(referred(), {other_ref_entry.id: [other_entry.id]})
+                obj.is_public = True
+                obj.save(update_fields=["is_public"])
+
+        # Names of referring items stay visible regardless of access to them.
+        entry.is_public = False
+        entry.save(update_fields=["is_public"])
+        self.assertEqual(
+            referred(),
+            {ref_entry.id: [entry.id], other_ref_entry.id: [other_entry.id]},
+        )
+
     def test_search_with_large_size_parameter(self):
         self.admin_login()
 
