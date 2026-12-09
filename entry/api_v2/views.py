@@ -879,14 +879,13 @@ class EntryReferralAPI(viewsets.ReadOnlyModelViewSet[Entry]):
         entry_id = self.kwargs["pk"]
         keyword = self.request.query_params.get("keyword", None)
 
-        entry = Entry.objects.filter(pk=entry_id).first()
-        if not entry:
-            return Entry.objects.none()
-
         # Referring items are listed regardless of access to them, but only for a
         # target item the caller can read (same rule as advanced search referrals).
-        if not cast("User", self.request.user).has_permission(entry, ACLType.Readable):
-            raise PermissionDenied("You don't have permission to access this object")
+        # An unreadable target is answered like a missing one rather than with an
+        # error, because bulk edit / delete check every search hit, readable or not.
+        entry = Entry.objects.filter(pk=entry_id).first()
+        if not entry or not cast("User", self.request.user).has_permission(entry, ACLType.Readable):
+            return Entry.objects.none()
 
         ids = AttributeValue.objects.filter(
             Q(referral=entry, is_latest=True) | Q(referral=entry, parent_attrv__is_latest=True)

@@ -324,9 +324,12 @@ class ViewTest(BaseViewTest):
                 obj.is_public = False
                 obj.save(update_fields=["is_public"])
 
+                # An unreadable target is answered like a missing one, so callers that
+                # check many items at once (bulk edit / delete) are not interrupted.
                 resp = self.client.get("/entry/api/v2/%s/referral/" % self.ref_entry.id)
-                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
-                self.assertNotIn("Entry", resp.content.decode())
+                self.assertEqual(resp.status_code, status.HTTP_200_OK)
+                self.assertEqual(resp.json()["count"], 0)
+                self.assertEqual(resp.json()["results"], [])
 
                 obj.is_public = True
                 obj.save(update_fields=["is_public"])
