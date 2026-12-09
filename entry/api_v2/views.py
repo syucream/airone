@@ -883,6 +883,11 @@ class EntryReferralAPI(viewsets.ReadOnlyModelViewSet[Entry]):
         if not entry:
             return Entry.objects.none()
 
+        # Referring items are listed regardless of access to them, but only for a
+        # target item the caller can read (same rule as advanced search referrals).
+        if not cast("User", self.request.user).has_permission(entry, ACLType.Readable):
+            raise PermissionDenied("You don't have permission to access this object")
+
         ids = AttributeValue.objects.filter(
             Q(referral=entry, is_latest=True) | Q(referral=entry, parent_attrv__is_latest=True)
         ).values_list("parent_attr__parent_entry", flat=True)

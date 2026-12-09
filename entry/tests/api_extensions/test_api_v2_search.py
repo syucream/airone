@@ -316,6 +316,51 @@ class ViewTest(BaseViewTest):
             },
         )
 
+    def test_referral_requires_read_access_to_target(self):
+        self.add_entry(self.user, "Entry", self.entity, values={"ref": self.ref_entry.id})
+
+        for obj in (self.ref_entry, self.ref_entity):
+            with self.subTest(object=type(obj).__name__):
+                obj.is_public = False
+                obj.save(update_fields=["is_public"])
+
+                resp = self.client.get("/entry/api/v2/%s/referral/" % self.ref_entry.id)
+                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertNotIn("Entry", resp.content.decode())
+
+                obj.is_public = True
+                obj.save(update_fields=["is_public"])
+
+        resp = self.client.get("/entry/api/v2/%s/referral/" % self.ref_entry.id)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([x["name"] for x in resp.json()["results"]], ["Entry"])
+
+    def test_referral_keeps_names_of_unreadable_referring_items(self):
+        entry = self.add_entry(self.user, "Entry", self.entity, values={"ref": self.ref_entry.id})
+
+        for obj in (entry, self.entity):
+            with self.subTest(object=type(obj).__name__):
+                obj.is_public = False
+                obj.save(update_fields=["is_public"])
+
+                resp = self.client.get("/entry/api/v2/%s/referral/" % self.ref_entry.id)
+                self.assertEqual(resp.status_code, status.HTTP_200_OK)
+                self.assertEqual([x["id"] for x in resp.json()["results"]], [entry.id])
+
+                obj.is_public = True
+                obj.save(update_fields=["is_public"])
+
+    def test_referral_to_unreadable_target_as_superuser(self):
+        self.add_entry(self.user, "Entry", self.entity, values={"ref": self.ref_entry.id})
+        self.ref_entry.is_public = False
+        self.ref_entry.save(update_fields=["is_public"])
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+
+        resp = self.client.get("/entry/api/v2/%s/referral/" % self.ref_entry.id)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([x["name"] for x in resp.json()["results"]], ["Entry"])
+
     def test_referral_unrelated_to_entry(self):
         resp = self.client.get("/entry/api/v2/%s/referral/" % 99999)  # invalid entry id
         self.assertEqual(resp.status_code, 200)
