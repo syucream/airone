@@ -19,6 +19,7 @@ from rest_framework.serializers import BaseSerializer
 
 from airone.exceptions import ElasticsearchException
 from airone.lib import custom_view
+from airone.lib.access import Access, AccessPolicyMixin, acl_scope, url_ref
 from airone.lib.acl import ACLReader, ACLType
 from airone.lib.drf import (
     DuplicatedObjectExistsError,
@@ -892,7 +893,12 @@ class AdvancedSearchResultAPI(generics.GenericAPIView[Any]):
         OpenApiParameter("keyword", OpenApiTypes.STR, OpenApiParameter.QUERY),
     ],
 )
-class EntryReferralAPI(viewsets.ReadOnlyModelViewSet[Entry]):
+class EntryReferralAPI(AccessPolicyMixin, viewsets.ReadOnlyModelViewSet[Entry]):
+    access_policy = {
+        "list": Access.listing(
+            scope=acl_scope(), refs=[url_ref(Entry, ACLType.Readable)], allow_readonly=True
+        ),
+    }
     serializer_class = EntryBaseSerializer
     pagination_class = EntryReferralPagination
 

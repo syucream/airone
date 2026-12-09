@@ -1,6 +1,6 @@
+from collections.abc import Iterable
 from typing import Any, cast
 
-from django.db.models import QuerySet
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.pagination import LimitOffsetPagination
@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from rest_framework.serializers import Serializer
 from rest_framework.views import APIView
 
+from airone.lib.access import Access, AccessPolicyMixin, Ref, acl_scope, body_ref
 from airone.lib.acl import ACLType
 from airone.lib.drf import ObjectNotExistsError
 from airone.lib.text import normalize_search_text
@@ -19,8 +20,7 @@ from category.api_v2.serializers import (
     CategoryUpdateSerializer,
 )
 from category.models import Category
-from entity.api_v2.views import EntityPermission
-from user.models import User
+from entity.models import Entity
 
 
 class CategorySearchFilter(filters.SearchFilter):
@@ -43,9 +43,36 @@ class CategorySearchFilter(filters.SearchFilter):
         ]
 
 
-class CategoryAPI(viewsets.ModelViewSet[Category]):
+_LISTED_MODELS = body_ref(Entity, ACLType.Writable, "models", item_key="id")
+
+
+def _changed_models(request: Request, view: Any) -> Iterable[Entity]:
+    """Models an update attaches or detaches; the ones left in place are not edited."""
+    category: Category = view.get_object()
+    current = set(category.models.filter(is_active=True))
+    listed = set(_LISTED_MODELS.resolve(request, view))
+    return cast("set[Entity]", listed) ^ current
+
+
+# Unreadable categories are hidden, so acting on one answers 404, not 403.
+_READABLE = acl_scope()
+
+
+class CategoryAPI(AccessPolicyMixin, viewsets.ModelViewSet[Category]):
     pagination_class = LimitOffsetPagination
-    permission_classes = [IsAuthenticated & EntityPermission]
+    permission_classes = [IsAuthenticated]
+    queryset = Category.objects.filter(is_active=True)
+    access_policy = {
+        "list": Access.listing(scope=_READABLE),
+        "retrieve": Access.object(ACLType.Readable, scope=_READABLE),
+        "create": Access.collection(
+            refs=[_LISTED_MODELS], reason="any writer may create; attaching edits the models"
+        ),
+        "update": Access.object(
+            ACLType.Writable, scope=_READABLE, refs=[Ref(ACLType.Writable, _changed_models)]
+        ),
+        "destroy": Access.object(ACLType.Full, scope=_READABLE),
+    }
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter, CategorySearchFilter]
     search_fields = ["name", "models__name"]
     ordering = ["-priority", "name"]
@@ -56,20 +83,6 @@ class CategoryAPI(viewsets.ModelViewSet[Category]):
             "update": CategoryUpdateSerializer,
         }
         return serializer.get(self.action, CategoryListSerializer)
-
-    def get_queryset(self) -> QuerySet[Category]:
-        # Return empty queryset for DRF Spectacular schema generation
-        if getattr(self, "swagger_fake_view", False):
-            return Category.objects.none()
-
-        # get items that has permission to read
-        user = cast(User, self.request.user)
-        targets = []
-        for category in Category.objects.filter(is_active=True):
-            if user.has_permission(category, ACLType.Readable):
-                targets.append(category.id)
-
-        return Category.objects.filter(id__in=targets)
 
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         category: Category = self.get_object()

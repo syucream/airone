@@ -1,32 +1,41 @@
-from typing import Any, cast
+from typing import Any
 
 from django.db.models import QuerySet
 from rest_framework import serializers, status, viewsets
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from airone.lib.access import Access, AccessPolicyMixin, acl_scope, body_ref
+from airone.lib.acl import ACLType
+from entity.models import Entity
 from trigger.api_v2.serializers import (
     TriggerParentCreateSerializer,
     TriggerParentSerializer,
     TriggerParentUpdateSerializer,
 )
 from trigger.models import TriggerParent
-from user.models import User
 
 
-class TriggerPermission(BasePermission):
-    def has_permission(self, request: Request, view: Any) -> bool:
-        user = cast(User, request.user)
-        if user.is_readonly and view.action in ["create", "update", "destroy"]:
-            return False
-        return True
+def _model_of(trigger: TriggerParent) -> Entity:
+    return trigger.entity
 
 
-class TriggerAPI(viewsets.ModelViewSet[TriggerParent]):
+# A trigger carries no ACL: it is governed by the model it belongs to.
+_NAMED_MODEL = body_ref(Entity, ACLType.Writable, "entity_id")
+
+
+class TriggerAPI(AccessPolicyMixin, viewsets.ModelViewSet[TriggerParent]):
     pagination_class = PageNumberPagination
-    permission_classes = [IsAuthenticated & TriggerPermission]
+    permission_classes = [IsAuthenticated]
+    access_policy = {
+        "list": Access.listing(scope=acl_scope("entity")),
+        "retrieve": Access.object(ACLType.Readable, via=_model_of),
+        "create": Access.collection(refs=[_NAMED_MODEL], reason="governed by the named model"),
+        "update": Access.object(ACLType.Writable, via=_model_of, refs=[_NAMED_MODEL]),
+        "destroy": Access.object(ACLType.Writable, via=_model_of),
+    }
     filterset_fields = ["entity__is_active"]
 
     def get_serializer_class(self) -> type[serializers.Serializer[Any]]:
