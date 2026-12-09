@@ -249,6 +249,35 @@ class ViewTest(AironeViewTest):
         self.assertEqual(resp.json()["total_count"], CONFIG.MAX_LIST_REFERRALS + 1)
         self.assertEqual(resp.json()["found_count"], 0)
 
+    def test_get_referrals_requires_read_access_to_target(self):
+        user = self.guest_login()
+
+        ref_entity = self.create_entity(user, "Referred Entity")
+        ref_entry = self.add_entry(user, "Referred Entry", ref_entity)
+        entity = self.create_entity(
+            user, "Entity", attrs=[{"name": "Refer", "type": AttrType.OBJECT, "ref": ref_entity}]
+        )
+        entry = self.add_entry(user, "Referring Entry", entity, values={"Refer": ref_entry.id})
+
+        for obj in (ref_entry, ref_entity):
+            with self.subTest(object=type(obj).__name__):
+                obj.is_public = False
+                obj.save(update_fields=["is_public"])
+
+                resp = self.client.get("/entry/api/v1/get_referrals/%d/" % ref_entry.id)
+                self.assertEqual(resp.status_code, 400)
+                self.assertNotIn("Referring Entry", resp.content.decode())
+
+                obj.is_public = True
+                obj.save(update_fields=["is_public"])
+
+        # Names of referring items stay visible regardless of access to them.
+        entry.is_public = False
+        entry.save(update_fields=["is_public"])
+        resp = self.client.get("/entry/api/v1/get_referrals/%d/" % ref_entry.id)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual([x["id"] for x in resp.json()["entries"]], [entry.id])
+
     def test_get_attr_referrals_of_group(self):
         user = self.guest_login()
 

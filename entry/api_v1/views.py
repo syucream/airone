@@ -32,6 +32,12 @@ def get_referrals(request: HttpRequest, entry_id: str) -> HttpResponse:
         return HttpResponse("Failed to get ", status=400)
 
     entry = Entry.objects.get(id=entry_id)
+
+    # Referring items are listed regardless of access to them, but only for a
+    # target item the caller can read (same rule as the legacy referral page).
+    if not cast(User, request.user).has_permission(entry, ACLType.Readable):
+        return HttpResponse("You don't have permission to access this object", status=400)
+
     entries = list(entry.get_referred_objects())
     total_count = len(entries)
 
