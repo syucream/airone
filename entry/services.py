@@ -830,10 +830,6 @@ class EntryImportPreviewService:
         return _is_stale(entry, entry_data, baselines)
 
     @classmethod
-    def requests_change(kls, entry: Entry, entry_data: dict[str, Any]) -> bool:
-        return _requests_change(entry, entry_data)
-
-    @classmethod
     def latest_value_ids(kls, entry: Entry, entity_attr_ids: list[int]) -> dict[str, int]:
         return _latest_value_ids(entry, entity_attr_ids)
 
@@ -926,13 +922,17 @@ def _preview_one_entry(
     if not entry:
         entry = Entry.objects.filter(name=name, schema=entity, is_active=True).first()
 
-    # The import leaves alone an existing Item the user cannot write. Promising
-    # an update here would describe something that will not happen.
+    # The import refuses any row that matches an existing Item the user cannot
+    # write. Stored values are not compared, as the user may not be allowed to
+    # read them. The baseline still lets the import notice a later change.
     if entry and not user.has_permission(entry, ACLType.Writable):
-        if _requests_change(entry, entry_data):
-            collector.add(kind="Item", name=name, action="skip", reason="permission_denied")
-        else:
-            collector.add(kind="Item", name=name, action="unchanged")
+        collector.add(
+            kind="Item",
+            name=name,
+            action="skip",
+            reason="permission_denied",
+            baseline=_entry_baseline(entry, entry_data),
+        )
         return
 
     # Run the very serializer the import runs, but stop before save(): validation
@@ -1107,22 +1107,6 @@ def _load_preview_baselines(job: Job) -> dict[str, dict[str, Any]] | None:
         return None
 
     return {row["name"]: row["baseline"] for row in payload["rows"] if row.get("baseline")}
-
-
-def _requests_change(entry: Entry, entry_data: dict[str, Any]) -> bool:
-    """Tell whether an import row asks for any change to an existing Item."""
-    if entry.name != entry_data["name"]:
-        return True
-
-    for attr_data in entry_data.get("attrs", []):
-        attr = entry.attrs.filter(schema__id=attr_data.get("id"), is_active=True).first()
-        if attr is None:
-            if attr_data.get("value") not in (None, "", [], {}):
-                return True
-        elif attr.is_updated(attr_data["value"]):
-            return True
-
-    return False
 
 
 def _is_stale(

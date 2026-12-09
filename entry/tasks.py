@@ -785,10 +785,9 @@ def import_entries_v2(self: Task[Any, Any], job: Job) -> tuple[JobStatus, str, N
 
         if entry and not user.has_permission(entry, ACLType.Writable):
             # The user may write the model but not this Item, so the row must not
-            # touch it at all (name, values, triggers). A row that asks for nothing
-            # new is not reported, so re-importing an export stays quiet.
-            if EntryImportPreviewService.requests_change(entry, entry_data):
-                denied.append(entry_data["name"])
+            # touch it at all (name, values, triggers). Stored values are not
+            # compared to tell a no-op apart, as the user may not read them.
+            denied.append(entry_data["name"])
             continue
 
         if entry and EntryImportPreviewService.is_stale(entry, entry_data, baselines):
