@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from airone.exceptions import ElasticsearchException
-from airone.lib.acl import ACLType
+from airone.lib.acl import ACLReader, ACLType
 from airone.lib.elasticsearch import (
     AdvancedSearchResultRecord,
     AdvancedSearchResults,
@@ -255,7 +255,7 @@ class EntryReferredAPI(APIView):
             query &= Q(schema__name=param_entity)
 
         filter_entities = [param_target_entity] if param_target_entity else []
-        user = cast(User, request.user)
+        reader = ACLReader(cast(User, request.user))
 
         entries_data = [
             EntryReferredResponse.EntryReferred(
@@ -276,11 +276,11 @@ class EntryReferredAPI(APIView):
                     )
                 ],
             )
-            for entry in Entry.objects.filter(query)
+            for entry in Entry.objects.filter(query).select_related("schema")
             # Referring items are listed regardless of access to them, but only for
             # target items the caller can read. Unreadable targets are treated like
             # missing ones, as UpdateHistory does.
-            if user.has_permission(entry, ACLType.Readable)
+            if reader.has_permission(entry, ACLType.Readable)
         ]
 
         return Response(EntryReferredResponse(result=entries_data).model_dump(exclude_none=True))
