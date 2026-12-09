@@ -759,6 +759,7 @@ def import_entries_v2(self: Task[Any, Any], job: Job) -> tuple[JobStatus, str, N
     total_count = len(resolved_entries)
     err_msg: list[str] = []
     stale: list[str] = []
+    denied: list[str] = []
     baselines = EntryImportPreviewService.load_baselines(job)
     for index, entry_data in enumerate(resolved_entries):
         job.text = "Now importing... (progress: [%5d/%5d])" % (index + 1, total_count)
@@ -782,6 +783,14 @@ def import_entries_v2(self: Task[Any, Any], job: Job) -> tuple[JobStatus, str, N
                 name=entry_data["name"], schema=entity, is_active=True
             ).first()
 
+        if entry and not user.has_permission(entry, ACLType.Writable):
+            # The user may write the model but not this Item, so the row must not
+            # touch it at all (name, values, triggers). A row that asks for nothing
+            # new is not reported, so re-importing an export stays quiet.
+            if EntryImportPreviewService.requests_change(entry, entry_data):
+                denied.append(entry_data["name"])
+            continue
+
         if entry and EntryImportPreviewService.is_stale(entry, entry_data, baselines):
             # Someone changed this item after the preview was built, so the
             # preview the user approved no longer describes what would happen.
@@ -804,12 +813,13 @@ def import_entries_v2(self: Task[Any, Any], job: Job) -> tuple[JobStatus, str, N
                 % (entry_data["name"], e)
             )
 
-    success_count = total_count - len(err_msg) - len(stale)
-    if err_msg or stale:
+    success_count = total_count - len(err_msg) - len(stale) - len(denied)
+    if err_msg or stale or denied:
         messages = [
             f"Successfully imported: {success_count}, Requested: {total_count}",
             *(f"Failed import Entry: [{message}]" for message in err_msg),
             *(f"Skipped stale Entry: [{name}]" for name in stale),
+            *(f"Skipped Entry without permission: [{name}]" for name in denied),
         ]
         return (JobStatus.WARNING, chr(10).join(messages[:6]), None)
     else:

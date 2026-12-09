@@ -761,6 +761,128 @@ class ViewTest(BaseViewTest):
         self.assertEqual(row["action"], "skip")
         self.assertEqual(row["reason"], "permission_denied")
 
+    def _restrict_entry_to_readable(self, entry):
+        entry.is_public = False
+        entry.default_permission = ACLType.Readable.id
+        entry.save(update_fields=["is_public", "default_permission"])
+
+    def _rename_payload(self, entry, new_name, extra_entries=()):
+        return yaml.dump(
+            [
+                {
+                    "entity": self.entity.name,
+                    "entries": [{"id": entry.id, "name": new_name, "attrs": []}, *extra_entries],
+                }
+            ]
+        )
+
+    @patch("entry.tasks.import_entries_v2.delay", Mock(side_effect=tasks.import_entries_v2))
+    def test_import_does_not_rename_an_item_the_user_cannot_write(self):
+        entry = self.add_entry(self.user, "protected-entry", self.entity)
+        self._restrict_entry_to_readable(entry)
+
+        # The importer can write the model, just not this particular item.
+        other = self._create_user("other")
+        self.client.force_login(other)
+
+        payload = self._rename_payload(
+            entry, "renamed-entry", extra_entries=[{"name": "new-entry", "attrs": []}]
+        )
+        resp = post_import(self, "/entry/api/v2/import/", payload, "application/yaml")
+        self.assertEqual(resp.status_code, 200)
+
+        entry.refresh_from_db()
+        self.assertEqual(entry.name, "protected-entry")
+
+        # The refusal is reported, and the rest of the file is still imported.
+        job = Job.objects.filter(operation=JobOperation.IMPORT_ENTRY_V2).last()
+        self.assertEqual(job.status, JobStatus.WARNING)
+        self.assertIn("Successfully imported: 1, Requested: 2", job.text)
+        self.assertIn("Skipped Entry without permission: [renamed-entry]", job.text)
+        self.assertTrue(
+            Entry.objects.filter(name="new-entry", schema=self.entity, is_active=True).exists()
+        )
+
+    @patch("entry.tasks.import_entries_v2.delay", Mock(side_effect=tasks.import_entries_v2))
+    def test_import_renames_an_item_the_user_was_granted_write_on(self):
+        entry = self.add_entry(self.user, "protected-entry", self.entity)
+        self._restrict_entry_to_readable(entry)
+
+        other = self._create_user("other")
+        self.role.users.add(other)
+        entry.writable.roles.add(self.role)
+        self.client.force_login(other)
+
+        payload = self._rename_payload(entry, "renamed-entry")
+        resp = post_import(self, "/entry/api/v2/import/", payload, "application/yaml")
+        self.assertEqual(resp.status_code, 200)
+
+        entry.refresh_from_db()
+        self.assertEqual(entry.name, "renamed-entry")
+        job = Job.objects.filter(operation=JobOperation.IMPORT_ENTRY_V2).last()
+        self.assertEqual(job.status, JobStatus.DONE)
+
+    @patch("entry.tasks.import_entries_v2.delay", Mock(side_effect=tasks.import_entries_v2))
+    def test_import_of_an_unchanged_item_the_user_cannot_write_is_not_a_refusal(self):
+        # Re-importing an export that contains items the user may only read
+        # asks for no change to them, so there is nothing to refuse.
+        entry = self.add_entry(self.user, "protected-entry", self.entity)
+        self._restrict_entry_to_readable(entry)
+
+        other = self._create_user("other")
+        self.client.force_login(other)
+
+        payload = self._rename_payload(entry, "protected-entry")
+        resp = post_import(self, "/entry/api/v2/import/", payload, "application/yaml")
+        self.assertEqual(resp.status_code, 200)
+
+        job = Job.objects.filter(operation=JobOperation.IMPORT_ENTRY_V2).last()
+        self.assertEqual(job.status, JobStatus.DONE)
+
+        [preview] = self._preview_import(payload)
+        [row] = preview["rows"]
+        self.assertEqual(row["action"], "unchanged")
+
+    @patch("entry.tasks.import_entries_v2.delay", Mock(side_effect=tasks.import_entries_v2))
+    def test_import_does_not_change_values_of_an_item_the_user_cannot_write(self):
+        entry = self.add_entry(self.user, "protected-entry", self.entity, values={"val": "before"})
+        self._restrict_entry_to_readable(entry)
+
+        other = self._create_user("other")
+        self.client.force_login(other)
+
+        payload = yaml.dump(
+            [
+                {
+                    "entity": self.entity.name,
+                    "entries": [
+                        {"name": "protected-entry", "attrs": [{"name": "val", "value": "after"}]}
+                    ],
+                }
+            ]
+        )
+        resp = post_import(self, "/entry/api/v2/import/", payload, "application/yaml")
+        self.assertEqual(resp.status_code, 200)
+
+        self.assertEqual(entry.get_attrv("val").value, "before")
+        job = Job.objects.filter(operation=JobOperation.IMPORT_ENTRY_V2).last()
+        self.assertEqual(job.status, JobStatus.WARNING)
+        self.assertIn("Skipped Entry without permission: [protected-entry]", job.text)
+
+    def test_import_preview_reports_a_rename_of_an_item_the_user_cannot_write(self):
+        entry = self.add_entry(self.user, "protected-entry", self.entity)
+        self._restrict_entry_to_readable(entry)
+
+        other = self._create_user("other")
+        self.client.force_login(other)
+
+        [preview] = self._preview_import(self._rename_payload(entry, "renamed-entry"))
+
+        # The preview must not promise a rename the import will refuse.
+        [row] = preview["rows"]
+        self.assertEqual(row["action"], "skip")
+        self.assertEqual(row["reason"], "permission_denied")
+
     def test_import_preview_warns_about_references_it_cannot_resolve(self):
         payload = yaml.dump(
             [
