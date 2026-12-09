@@ -156,7 +156,8 @@ class SearchJob(APIView):
     )
     def get(self, request: Request) -> Response:
         """
-        This returns jobs that are matched to the specified conditions in spite of who makes.
+        This returns the requester's own jobs that are matched to the specified conditions.
+        Superusers can search every user's jobs.
         """
 
         def _update_query_by_get_param(query: Q, query_key: str, get_param: str) -> Q:
@@ -174,6 +175,12 @@ class SearchJob(APIView):
                 "You have to specify (at least one) condition to search",
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        # Jobs carry their target's name, the acting user and error text (which can
+        # include webhook URLs), so other users' jobs must not be returned. This
+        # mirrors the owner scope of JobAPI.get and job/api_v2 filter_jobs.
+        if not request.user.is_superuser:
+            query &= Q(user=request.user) & ~Q(operation__in=Job.HIDDEN_OPERATIONS)
 
         jobs = Job.objects.filter(query).order_by("-created_at")
         if not jobs:

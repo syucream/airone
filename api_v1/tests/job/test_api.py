@@ -1,6 +1,8 @@
 import json
 from datetime import timedelta
 
+from rest_framework.authtoken.models import Token
+
 from airone.lib.test import AironeViewTest
 from entity.models import Entity
 from entry.models import Entry
@@ -228,3 +230,75 @@ class APITest(AironeViewTest):
         resp_data = resp.json()
         self.assertEqual(len(resp_data["result"]), 1)
         self.assertEqual(resp_data["result"][0]["operation"], JobOperation.CREATE_ENTRY)
+
+    def _create_others_failed_job(self) -> tuple[User, Entry, Job]:
+        other = User.objects.create(username="other")
+        entity = Entity.objects.create(name="entity", created_user=other)
+        entry = Entry.objects.create(name="entry", schema=entity, created_user=other)
+        job = Job.new_delete(other, entry)
+        job.update(JobStatus.ERROR, "secret error detail of other user")
+        return other, entry, job
+
+    def test_search_job_does_not_return_other_users_jobs(self):
+        _, entry, _ = self._create_others_failed_job()
+        self.guest_login()
+
+        for param in [
+            {"target_id": entry.id},
+            {"operation": JobOperation.DELETE_ENTRY},
+            {"target_id": entry.id, "operation": JobOperation.DELETE_ENTRY},
+        ]:
+            resp = self.client.get("/api/v1/job/search", param)
+            self.assertEqual(resp.status_code, 404)
+            self.assertNotIn("secret error detail of other user", resp.content.decode())
+
+    def test_search_job_returns_only_own_jobs_among_matches(self):
+        _, entry, _ = self._create_others_failed_job()
+        user = self.guest_login()
+        own_job = Job.new_delete(user, entry)
+
+        resp = self.client.get("/api/v1/job/search", {"target_id": entry.id})
+        self.assertEqual(resp.status_code, 200)
+        result = resp.json()["result"]
+        self.assertEqual([x["id"] for x in result], [own_job.id])
+        self.assertEqual(result[0]["user"], user.username)
+        self.assertNotIn("secret error detail of other user", resp.content.decode())
+
+    def test_search_job_does_not_return_hidden_jobs_for_non_superuser(self):
+        user = self.guest_login()
+        entity = Entity.objects.create(name="entity", created_user=user)
+        entry = Entry.objects.create(name="entry", schema=entity, created_user=user)
+        job = Job.new_notify_update_entry(user, entry)
+        job.update(JobStatus.ERROR, "webhook error with secret url")
+
+        resp = self.client.get(
+            "/api/v1/job/search", {"operation": JobOperation.NOTIFY_UPDATE_ENTRY}
+        )
+        self.assertEqual(resp.status_code, 404)
+        self.assertNotIn("webhook error with secret url", resp.content.decode())
+
+    def test_search_job_returns_own_jobs_with_token(self):
+        user = User.objects.create(username="automation")
+        token = Token.objects.create(user=user)
+        entity = Entity.objects.create(name="entity", created_user=user)
+        entry = Entry.objects.create(name="entry", schema=entity, created_user=user)
+        job = Job.new_delete(user, entry)
+        self._create_others_failed_job()
+
+        resp = self.client.get(
+            "/api/v1/job/search",
+            {"operation": JobOperation.DELETE_ENTRY},
+            HTTP_AUTHORIZATION="Token %s" % str(token),
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual([x["id"] for x in resp.json()["result"]], [job.id])
+
+    def test_superuser_can_search_other_users_jobs(self):
+        _, entry, other_job = self._create_others_failed_job()
+        self.admin_login()
+
+        resp = self.client.get("/api/v1/job/search", {"target_id": entry.id})
+        self.assertEqual(resp.status_code, 200)
+        result = resp.json()["result"]
+        self.assertEqual([x["id"] for x in result], [other_job.id])
+        self.assertEqual(result[0]["text"], "secret error detail of other user")
