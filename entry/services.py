@@ -924,15 +924,9 @@ def _preview_one_entry(
 
     # The import refuses any row that matches an existing Item the user cannot
     # write. Stored values are not compared, as the user may not be allowed to
-    # read them. The baseline still lets the import notice a later change.
+    # read them.
     if entry and not user.has_permission(entry, ACLType.Writable):
-        collector.add(
-            kind="Item",
-            name=name,
-            action="skip",
-            reason="permission_denied",
-            baseline=_entry_baseline(entry, entry_data),
-        )
+        collector.add(kind="Item", name=name, action="skip", reason="permission_denied")
         return
 
     # Run the very serializer the import runs, but stop before save(): validation
