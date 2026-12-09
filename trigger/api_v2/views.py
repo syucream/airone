@@ -62,6 +62,10 @@ class TriggerAPI(viewsets.ModelViewSet[TriggerParent]):
         if filter_entity_id:
             filters["entity__id"] = filter_entity_id
 
+        # Narrow detail routes first so only the target trigger's Entity is checked below.
+        if "pk" in self.kwargs:
+            filters["pk"] = self.kwargs["pk"]
+
         queryset = TriggerParent.objects.filter(**filters)
 
         # Schema generation calls this without an authenticated user.

@@ -787,20 +787,37 @@ class EntityPermissionTest(AironeViewTest):
         self.assertEqual(resp.status_code, 404)
         self.assertEqual(self._conditions_of(self.trigger_parent), ["initial"])
 
-    def test_update_rejects_entity_id_different_from_trigger_entity(self):
+    def test_update_to_other_entity_requires_writable_permission_on_both(self):
         other = self._create_private_entity("other-book")
-        self.entity.writable.roles.add(self.role)
-        other.writable.roles.add(self.role)
+        url = "/trigger/api/v2/%s" % self.trigger_parent.id
 
-        resp = self.client.put(
-            "/trigger/api/v2/%s" % self.trigger_parent.id,
-            json.dumps(self._params(other)),
-            "application/json",
-        )
-        self.assertEqual(resp.status_code, 400)
+        # Writable on the destination only: the current Entity is merely readable.
+        self.entity.readable.roles.add(self.role)
+        other.writable.roles.add(self.role)
+        resp = self.client.put(url, json.dumps(self._params(other)), "application/json")
+        self.assertEqual(resp.status_code, 403)
+
+        # Writable on the current Entity only: the destination is merely readable.
+        other.writable.roles.remove(self.role)
+        other.readable.roles.add(self.role)
+        self.entity.writable.roles.add(self.role)
+        resp = self.client.put(url, json.dumps(self._params(other)), "application/json")
+        self.assertEqual(resp.status_code, 403)
+
         self.trigger_parent.refresh_from_db()
         self.assertEqual(self.trigger_parent.entity, self.entity)
         self.assertEqual(self._conditions_of(self.trigger_parent), ["initial"])
+
+        # Writable on both: the trigger moves together with its attrs.
+        other.writable.roles.add(self.role)
+        resp = self.client.put(url, json.dumps(self._params(other)), "application/json")
+        self.assertEqual(resp.status_code, 200)
+        self.trigger_parent.refresh_from_db()
+        self.assertEqual(self.trigger_parent.entity, other)
+        self.assertEqual(
+            {x.attr.parent_entity for x in self.trigger_parent.conditions.all()}, {other}
+        )
+        self.assertEqual({x.attr.parent_entity for x in self.trigger_parent.actions.all()}, {other})
 
     def test_delete_requires_writable_permission_on_entity(self):
         url = "/trigger/api/v2/%s" % self.trigger_parent.id
