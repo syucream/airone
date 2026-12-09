@@ -883,7 +883,7 @@ class EntryReferralAPI(viewsets.ReadOnlyModelViewSet[Entry]):
         # target item the caller can read (same rule as advanced search referrals).
         # An unreadable target is answered like a missing one rather than with an
         # error, because bulk edit / delete check every search hit, readable or not.
-        entry = Entry.objects.filter(pk=entry_id).first()
+        entry = Entry.objects.filter(pk=entry_id).select_related("schema").first()
         if not entry or not cast("User", self.request.user).has_permission(entry, ACLType.Readable):
             return Entry.objects.none()
 
