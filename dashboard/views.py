@@ -11,7 +11,7 @@ from django.shortcuts import redirect
 from pydantic import ValidationError
 
 from airone.lib.acl import ACLType
-from airone.lib.elasticsearch import AttrHint
+from airone.lib.elasticsearch import AttrHint, SimpleSearchResultRecord
 from airone.lib.http import HttpResponseSeeOther, http_file_upload, http_get, http_post, render
 from airone.lib.log import Logger
 from entity.admin import EntityAttrResource, EntityResource
@@ -20,7 +20,7 @@ from entry.admin import AttrResource, AttrValueResource, EntryResource
 from entry.models import AttributeValue, Entry
 from entry.services import AdvancedSearchService
 from entry.settings import CONFIG as CONFIG_ENTRY
-from job.models import Job, JobStatus
+from job.models import Job, JobOperation, JobStatus
 from user.models import User
 
 from .settings import CONFIG
@@ -74,9 +74,12 @@ def do_import_data(request: HttpRequest, context: str) -> HttpResponse:
         return HttpResponse("File size over", status=400)
 
     try:
-        data = yaml.load(context, Loader=yaml.FullLoader)
-    except yaml.parser.ParserError:
+        data = yaml.safe_load(context)
+    except yaml.YAMLError:
         return HttpResponse("Couldn't parse uploaded file", status=400)
+
+    if not isinstance(data, dict):
+        return HttpResponse("Uploaded file has invalid data structure to import", status=400)
 
     def _do_import(resource: Any, iter_data: list[Any]) -> None:
         results: list[dict[str, Any]] = []
@@ -100,7 +103,7 @@ def do_import_data(request: HttpRequest, context: str) -> HttpResponse:
 
 def _search_by_keyword(
     query: str, entity_name: str | None, per_page: int, page_num: int
-) -> tuple[int, list[dict[str, Any]]]:
+) -> tuple[int, list[SimpleSearchResultRecord]]:
     # correct entries that contans query at EntryName or AttributeValue
     search_result = AdvancedSearchService.search_entries_for_simple(
         query, entity_name, [], per_page, (page_num - 1) * per_page
@@ -319,7 +322,11 @@ def export_search_result(request: HttpRequest, recv_data: dict[str, Any]) -> Htt
     user = cast(User, request.user)
     # check whether same job is sent
     job_status_not_finished: list[JobStatus] = [JobStatus.PREPARING, JobStatus.PROCESSING]
-    if Job.get_job_with_params(user, recv_data).filter(status__in=job_status_not_finished).exists():
+    if (
+        Job.get_job_with_params(user, JobOperation.EXPORT_SEARCH_RESULT, recv_data)
+        .filter(status__in=job_status_not_finished)
+        .exists()
+    ):
         return HttpResponse("Same export processing is under execution", status=400)
 
     # create a job to export search result and run it

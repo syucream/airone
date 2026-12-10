@@ -1,8 +1,9 @@
+import unicodedata
 from typing import Any, cast
 
 from django.db.models import Prefetch
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import filters, generics, serializers, status, viewsets
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -10,19 +11,27 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from airone.lib.drf import YAMLParser, YAMLRenderer
+from airone.exceptions import ImportDataError
+from airone.lib.configuration_export import ConfigurationExportAPI
+from airone.lib.drf import EnvelopeYAMLParser, IsSuperuser
 from group.api_v2.serializers import (
     GroupCreateUpdateSerializer,
-    GroupExportSerializer,
     GroupImportSerializer,
     GroupSerializer,
-    GroupTreeSerializer,
+    GroupTreeV2Serializer,
 )
+from group.import_service import import_groups
 from group.models import Group
 from user.models import User
 
 
 class UserPermission(BasePermission):
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        # create has no object, so has_object_permission() never runs for it
+        if getattr(view, "action", "") == "create":
+            return cast(User, request.user).is_superuser
+        return True
+
     def has_object_permission(self, request: Request, view: APIView, obj: User) -> bool:
         current_user = cast(User, request.user)
         permisson = {
@@ -34,8 +43,25 @@ class UserPermission(BasePermission):
         return permisson.get(getattr(view, "action", ""), False)
 
 
+class GroupSearchFilter(filters.SearchFilter):
+    def filter_queryset(self, request: Request, queryset: Any, view: APIView) -> Any:
+        terms = self.get_search_terms(request)
+        if not terms:
+            return queryset
+
+        normalized_terms = [unicodedata.normalize("NFKC", term).casefold() for term in terms]
+        return [
+            group
+            for group in queryset
+            if all(
+                term in unicodedata.normalize("NFKC", group.name).casefold()
+                for term in normalized_terms
+            )
+        ]
+
+
 class GroupAPI(viewsets.ModelViewSet[Group]):
-    queryset = Group.objects.filter(is_active=True).prefetch_related(  # type: ignore[assignment,misc]
+    queryset = Group.objects.filter(is_active=True).prefetch_related(
         Prefetch(
             "user_set",
             queryset=User.objects.filter(is_active=True).order_by("username"),
@@ -44,7 +70,7 @@ class GroupAPI(viewsets.ModelViewSet[Group]):
     )
     permission_classes = [IsAuthenticated & UserPermission]
     pagination_class = PageNumberPagination
-    filter_backends = [DjangoFilterBackend, filters.OrderingFilter, filters.SearchFilter]
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter, GroupSearchFilter]
     ordering = ["name"]
     search_fields = ["name"]
 
@@ -58,16 +84,17 @@ class GroupAPI(viewsets.ModelViewSet[Group]):
 
 
 class GroupTreeAPI(viewsets.ReadOnlyModelViewSet[Group]):
-    queryset = Group.objects.filter(parent_group__isnull=True, is_active=True)  # type: ignore[assignment,misc]
-    serializer_class = GroupTreeSerializer
-    filter_backends = [DjangoFilterBackend, filters.OrderingFilter, filters.SearchFilter]
+    queryset = Group.objects.filter(parent_group__isnull=True, is_active=True)
+    serializer_class = GroupTreeV2Serializer
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter, GroupSearchFilter]
     ordering = ["name"]
     search_fields = ["name"]
 
 
 class GroupImportAPI(generics.GenericAPIView[Any]):
-    parser_classes = [YAMLParser]
+    parser_classes = [EnvelopeYAMLParser]
     serializer_class = GroupImportSerializer
+    permission_classes = [IsAuthenticated & IsSuperuser]
 
     @extend_schema(responses={200: None})
     def post(self, request: Request) -> Response:
@@ -75,44 +102,14 @@ class GroupImportAPI(generics.GenericAPIView[Any]):
         serializer = GroupImportSerializer(data=import_datas, many=True)
         serializer.is_valid(raise_exception=True)
 
-        # TODO better to move the saving logic into the serializer
-        for group_data in import_datas:
-            if "id" in group_data:
-                # update group by id
-                group: Group | None = cast(
-                    Group | None, Group.objects.filter(id=group_data["id"]).first()
-                )
-                if not group:
-                    return Response(
-                        "Specified id group does not exist(id:%s, group:%s)"
-                        % (group_data["id"], group_data["name"]),
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-
-                # check new name is not used
-                if (group.name != group_data["name"]) and (
-                    Group.objects.filter(name=group_data["name"]).count() > 0
-                ):
-                    return Response(
-                        "New group name is already used(id:%s, group:%s->%s)"
-                        % (group_data["id"], group.name, group_data["name"]),
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-
-                group.name = group_data["name"]
-                group.save()
-            else:
-                # update group by name
-                group = cast(Group | None, Group.objects.filter(name=group_data["name"]).first())
-                if not group:
-                    # create group
-                    group = Group(name=group_data["name"])
-                group.save()
+        try:
+            import_groups(import_datas)
+        except ImportDataError as e:
+            return Response(str(e), status=status.HTTP_400_BAD_REQUEST)
 
         return Response(status=status.HTTP_200_OK)
 
 
-class GroupExportAPI(generics.ListAPIView[Group]):
-    queryset = Group.objects.filter(is_active=True)  # type: ignore[assignment,misc]
-    serializer_class = GroupExportSerializer
-    renderer_classes = [YAMLRenderer]
+@extend_schema_view(post=extend_schema(operation_id="group_api_v2_groups_export_create"))
+class GroupExportAPI(ConfigurationExportAPI):
+    export_kind = "group"

@@ -6,6 +6,7 @@ import {
   waitForImportPreviews,
 } from "./ImportPreviewJob";
 
+import i18n from "i18n/config";
 import { JobStatuses } from "services/Constants";
 
 const mockGetJob = vi.fn();
@@ -81,11 +82,11 @@ describe("waitForImportPreview", () => {
           created: 2,
           updated: 0,
           unchanged: 1,
-          skipped: 0,
+          skipped: 1,
           errored: 0,
-          total: 3,
+          total: 4,
         },
-        count: 3,
+        count: 4,
         truncated: false,
         rows: [{ name: "a" }],
       })
@@ -94,11 +95,11 @@ describe("waitForImportPreview", () => {
           created: 0,
           updated: 1,
           unchanged: 0,
-          skipped: 0,
+          skipped: 3,
           errored: 1,
-          total: 2,
+          total: 5,
         },
-        count: 2,
+        count: 5,
         truncated: true,
         rows: [{ name: "b" }],
       });
@@ -110,11 +111,11 @@ describe("waitForImportPreview", () => {
       created: 2,
       updated: 1,
       unchanged: 1,
-      skipped: 0,
+      skipped: 4,
       errored: 1,
-      total: 5,
+      total: 9,
     });
-    expect(merged.count).toBe(5);
+    expect(merged.count).toBe(9);
     expect(merged.truncated).toBe(true);
     expect(merged.rows).toEqual([{ name: "a" }, { name: "b" }]);
   });
@@ -129,5 +130,39 @@ describe("waitForImportPreview", () => {
       waitForImportPreview(7, { isAbandoned: () => true }),
     ).rejects.toThrow(ImportPreviewFailure);
     expect(mockGetJob).not.toHaveBeenCalled();
+  });
+
+  describe("English", () => {
+    afterEach(async () => {
+      await i18n.changeLanguage("ja");
+    });
+
+    test.each([
+      [JobStatuses.ERROR, "Failed to preview changes"],
+      [JobStatuses.TIMEOUT, "Timed out previewing changes"],
+      [JobStatuses.CANCELED, "Cancelled previewing changes"],
+    ])("should fail on job status %i in English", async (status, message) => {
+      await i18n.changeLanguage("en");
+      mockGetJob.mockResolvedValue({ status, text: "" });
+
+      await expect(waitForImportPreview(7)).rejects.toThrow(
+        new ImportPreviewFailure(message),
+      );
+      expect(mockGetImportPreview).not.toHaveBeenCalled();
+    });
+
+    test("should report a cancelled preview in English", async () => {
+      await i18n.changeLanguage("en");
+      mockGetJob.mockResolvedValue({
+        status: JobStatuses.PROCESSING,
+        text: "",
+      });
+
+      await expect(
+        waitForImportPreview(7, { isAbandoned: () => true }),
+      ).rejects.toThrow(
+        new ImportPreviewFailure("Cancelled previewing changes"),
+      );
+    });
   });
 });

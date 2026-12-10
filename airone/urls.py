@@ -38,6 +38,7 @@ urlpatterns = [
     re_path(r"^role/", include(("role.urls", "role"))),
     re_path(r"^trigger/", include(("trigger.urls", "trigger"))),
     re_path(r"^category/", include(("category.urls", "category"))),
+    re_path(r"^common/", include(("common.urls", "common"))),
 ]
 
 if "debug_toolbar" in settings.INSTALLED_APPS:
@@ -45,7 +46,7 @@ if "debug_toolbar" in settings.INSTALLED_APPS:
 
 for extension in settings.AIRONE["EXTENSIONS"]:
     urlpatterns.append(
-        re_path(r"^extension/%s" % extension, include(("%s.urls" % extension, extension)))
+        re_path(r"^extension/%s/" % extension, include(("%s.urls" % extension, extension)))
     )
 
 # Conditionally add plugin URL patterns

@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db.models import Q
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from pydantic import BaseModel, Field, RootModel, ValidationError, field_validator
 from rest_framework import status
 from rest_framework.request import Request
@@ -18,7 +19,14 @@ from airone.lib.elasticsearch import (
     AttrHint,
 )
 from airone.lib.multidb import db_readonly
-from api_v1.entry.serializer import EntrySearchChainSerializer
+from api_v1.entry.serializer import (
+    EntryReferredResponseSerializer,
+    EntrySearchChainSerializer,
+    EntrySearchRequestSerializer,
+    EntrySearchResponseSerializer,
+    EntrySearchResultsSerializer,
+    UpdateHistoryItemSerializer,
+)
 from entity.models import Entity
 from entry.models import Entry
 from entry.services import AdvancedSearchService
@@ -62,6 +70,16 @@ class EntrySearchAPIResponse(BaseModel):
 
 @db_readonly
 class EntrySearchChainAPI(APIView):
+    @extend_schema(
+        request=EntrySearchChainSerializer,
+        responses={
+            200: EntrySearchResultsSerializer,
+            400: {
+                "type": "object",
+                "properties": {"reason": {"type": "string"}},
+            },
+        },
+    )
     def post(self, request: Request) -> Response:
         serializer = EntrySearchChainSerializer(data=request.data)
         if not serializer.is_valid():
@@ -108,6 +126,10 @@ class EntrySearchChainAPI(APIView):
 
 @db_readonly
 class EntrySearchAPI(APIView):
+    @extend_schema(
+        request=EntrySearchRequestSerializer,
+        responses={200: EntrySearchResponseSerializer, 400: str},
+    )
     def post(self, request: Request, format: str | None = None) -> Response:
         if not isinstance(cast(Any, request.data), dict):
             return Response(
@@ -203,6 +225,16 @@ class EntryReferredResponse(BaseModel):
 
 
 class EntryReferredAPI(APIView):
+    @extend_schema(
+        responses={
+            200: EntryReferredResponseSerializer,
+            400: {
+                "type": "object",
+                "properties": {"result": {"type": "string"}},
+                "required": ["result"],
+            },
+        },
+    )
     def get(self, request: Request) -> Response:
         # set each request parameters to description variables
         param_entity: str | None = request.query_params.get("entity")
@@ -276,7 +308,20 @@ class UpdateHistoryResponse(RootModel[List["UpdateHistoryResponse.ResponseItem"]
 
 
 class UpdateHistory(APIView):
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("attribute", str, required=True),
+            OpenApiParameter("entry", str),
+            OpenApiParameter("entry_id", str),
+            OpenApiParameter("entity", str),
+            OpenApiParameter("older_than", str),
+            OpenApiParameter("newer_than", str),
+        ],
+        responses={200: UpdateHistoryItemSerializer(many=True), 400: str},
+    )
     def get(self, request: Request) -> Response:
+        user = cast(User, request.user)
+
         # validate whether mandatory parameters are specified
         p_attr = request.GET.get("attribute")
         if not p_attr:
@@ -288,6 +333,14 @@ class UpdateHistory(APIView):
         if not (p_entry or p_entry_id):
             return Response(
                 "Either 'entries' or 'entry_ids' parameter is required",
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            entry_ids = [int(x) for x in p_entry_id.split(",") if x]
+        except ValueError:
+            return Response(
+                "'entry_id' parameter accepts comma separated numbers",
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -328,14 +381,19 @@ class UpdateHistory(APIView):
         if p_entity:
             q_base &= Q(schema__name=p_entity)
 
-        target_entries = Entry.objects.filter(
-            q_base,
-            (
-                Q(name__in=p_entry.split(","))
-                | Q(id__in=[int(x) for x in p_entry_id.split(",") if x])
-            ),
-        )
-        if not target_entries.exists():
+        target_entries = [
+            entry
+            for entry in Entry.objects.filter(
+                q_base,
+                Q(name__in=p_entry.split(",")) | Q(id__in=entry_ids),
+            ).select_related("schema")
+            if user.has_permission(entry, ACLType.Readable)
+        ]
+
+        # Entries the requester is not allowed to read are indistinguishable
+        # from entries that do not exist, so the same error is returned for
+        # both cases to avoid leaking their existence.
+        if not target_entries:
             return Response(
                 "There is no entry with which matches specified parameters",
                 status=status.HTTP_400_BAD_REQUEST,
@@ -348,6 +406,13 @@ class UpdateHistory(APIView):
                 return Response(
                     "There is no attribute(%s) in entry(%s)" % (p_attr, entry.name),
                     status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if not user.has_permission(attr, ACLType.Readable):
+                return Response(
+                    "You don't have permission to read attribute(%s) in entry(%s)"
+                    % (p_attr, entry.name),
+                    status=status.HTTP_403_FORBIDDEN,
                 )
 
             history_items: List[UpdateHistoryResponse.AttributeHistory] = []

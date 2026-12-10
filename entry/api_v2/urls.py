@@ -102,6 +102,10 @@ urlpatterns = [
         ),
     ),
     path(
+        "search/attribute_matches/",
+        views.EntryNetworkSearchAPI.as_view(),
+    ),
+    path(
         "advanced_search_result_export/",
         views.AdvancedSearchResultAPI.as_view(),
     ),
@@ -131,4 +135,6 @@ urlpatterns = [
     path("import/preview/", views.EntryImportPreviewAPI.as_view()),
     path("bulk_delete/", views.EntryBulkDeleteAPI.as_view()),
     path("bulk/", views.EntryBulkUpdateAPI.as_view()),
+    path("bulk/<int:job_id>/rollback/", views.EntryBulkUpdateRollbackAPI.as_view()),
+    path("bulk/<int:job_id>/rollback_check/", views.EntryBulkUpdateRollbackCheckAPI.as_view()),
 ]

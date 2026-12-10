@@ -1,5 +1,5 @@
-import json
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, cast
 
 from django.conf import settings
 from django.db.models import Prefetch
@@ -13,6 +13,9 @@ from airone.lib.elasticsearch import (
     AdvancedSearchResults,
     AttrHint,
     EntryHint,
+    EntrySearchResponse,
+    SimpleSearchResponse,
+    SimpleSearchResults,
     execute_query,
     make_attr_sort_clauses,
     make_query,
@@ -27,7 +30,10 @@ from airone.lib.types import AttrType
 from entity.models import Entity, EntityAttr
 from entry.api_v2.serializers import EntryCreateSerializer, EntryUpdateSerializer
 from entry.models import Attribute, AttributeValue, Entry
+from group.models import Group
 from job.models import Job, JobOperation, JobStatus
+from job.params import ImportEntryParams
+from role.models import Role
 from trigger.models import TriggerCondition
 from user.models import User
 
@@ -184,7 +190,10 @@ class AdvancedSearchService:
             effective_limit = len(entry_ids) if entry_ids else limit
 
             # sending request to elasticsearch with making query
-            resp = execute_query(query, effective_limit, offset, sort=sort_clauses)
+            resp = cast(
+                EntrySearchResponse,
+                execute_query(query, effective_limit, offset, sort=sort_clauses),
+            )
 
             tmp_hint_attrs = [attr.model_copy(deep=True) for attr in hint_attrs]
             # Check for has permission to EntityAttr, when is_output_all flag
@@ -239,7 +248,8 @@ class AdvancedSearchService:
         exclude_entity_names: list[str] = [],
         limit: int = CONFIG.MAX_LIST_ENTRIES,
         offset: int = 0,
-    ) -> dict[str, Any]:
+        include_matches: bool = False,
+    ) -> SimpleSearchResults:
         """Method called from simple search.
         Returns the count and values of entries with hint_attr_value.
 
@@ -281,12 +291,12 @@ class AdvancedSearchService:
             }
 
         query = make_query_for_simple(
-            hint_attr_value, hint_entity_name, exclude_entity_names, offset
+            hint_attr_value, hint_entity_name, exclude_entity_names, offset, include_matches
         )
 
-        resp = execute_query(query, limit)
+        resp = cast(SimpleSearchResponse, execute_query(query, limit))
 
-        return make_search_results_for_simple(resp)
+        return make_search_results_for_simple(resp, include_matches)
 
     @classmethod
     def _extract_ref_ids(kls, attr: AdvancedSearchResultRecordAttr) -> list[int]:
@@ -358,6 +368,9 @@ class AdvancedSearchService:
         user: User | None,
         resp: AdvancedSearchResults,
         join_attrs: list["AdvancedSearchJoinAttrInfo"],
+        *,
+        expand_arrays: bool = True,
+        pair_array_values: bool = False,
     ) -> AdvancedSearchResults:
         """Join referred Entry attributes based on join_attrs and filter/expand the results.
 
@@ -369,7 +382,10 @@ class AdvancedSearchService:
         2. Group by Entity in the DB and apply filters via search_entries()
         3. Attach attributes of entries that passed the filter under the key
            join_attr.name.subattr_name
-        4. Expand ARRAY-type attrs into one row per referral
+        4. Expand ARRAY-type attrs into one row per referral for split CSV
+           and YAML, or retain one row with aligned joined_attrs for grouped
+           CSV and the search table. With pair_array_values, keep only the
+           corresponding source element in each expanded row.
         """
         for join_attr in join_attrs:
             has_filter = any(a.keyword or a.filter_key for a in join_attr.attrinfo)
@@ -423,14 +439,64 @@ class AdvancedSearchService:
                 is_array = bool(attr_type and (attr_type & AttrType._ARRAY))
                 ref_ids = kls._extract_ref_ids(attr) if attr else []
 
-                if is_array:
+                if is_array and not expand_arrays:
+                    # Keep a slot for every source reference, including unmatched and
+                    # missing references, so filters cannot shift the displayed values.
+                    if has_filter and not any(ref_id in matched_results for ref_id in ref_ids):
+                        continue
+                    new_info = entry_info.model_copy(deep=True)
+                    source_slots = (
+                        [
+                            next(
+                                iter(
+                                    kls._extract_ref_ids({"type": attr["type"], "value": [value]})
+                                ),
+                                None,
+                            )
+                            for value in attr.get("value", [])
+                        ]
+                        if attr
+                        else []
+                    )
+                    for a in join_attr.attrinfo:
+                        new_info.joined_attrs[f"{join_attr.name}.{a.name}"] = {
+                            "values": [
+                                matched_results[ref_id].attrs.get(a.name, kls._EMPTY_ATTR).copy()
+                                if ref_id is not None and ref_id in matched_results
+                                else kls._EMPTY_ATTR.copy()
+                                for ref_id in source_slots
+                            ]
+                        }
+                    new_ret_values.append(new_info)
+                elif is_array:
+                    assert attr is not None
                     # ARRAY type: expand into one row per referral
                     expanded = False
-                    for ref_id in ref_ids:
-                        matched = matched_results.get(ref_id)
+                    referrals = (
+                        [
+                            (
+                                next(
+                                    iter(
+                                        kls._extract_ref_ids(
+                                            {"type": attr["type"], "value": [source_value]}
+                                        )
+                                    ),
+                                    None,
+                                ),
+                                source_value,
+                            )
+                            for source_value in attr.get("value", [])
+                        ]
+                        if pair_array_values
+                        else [(ref_id, None) for ref_id in ref_ids]
+                    )
+                    for ref_id, source_value in referrals:
+                        matched = matched_results.get(ref_id) if ref_id is not None else None
                         if has_filter and matched is None:
                             continue  # this ref did not match the filter → skip
                         new_info = entry_info.model_copy(deep=True)
+                        if pair_array_values:
+                            new_info.attrs[join_attr.name]["value"] = [source_value]
                         if matched:
                             for attr_name, attr_val in matched.attrs.items():
                                 new_info.attrs[f"{join_attr.name}.{attr_name}"] = attr_val
@@ -481,8 +547,11 @@ class AdvancedSearchService:
         return resp
 
     @classmethod
-    def get_all_es_docs(kls) -> dict[str, Any]:
-        return ESS().search(body={"query": {"match_all": {}}})
+    def get_all_es_docs(kls) -> EntrySearchResponse:
+        return cast(
+            EntrySearchResponse,
+            ESS().search_entries({"query": {"match_all": {}}}),
+        )
 
     @classmethod
     def update_documents(kls, entity: Entity, is_update: bool = False) -> None:
@@ -495,7 +564,7 @@ class AdvancedSearchService:
                 }
             }
         }
-        res = es.search(body=query)
+        res = cast(EntrySearchResponse, es.search_entries(query))
 
         results_from_es = [x["_source"] for x in res["hits"]["hits"]]
         entry_ids_from_es = [int(x["_id"]) for x in res["hits"]["hits"]]
@@ -529,7 +598,7 @@ class AdvancedSearchService:
         exists: bool = True
         while exists:
             exists = False
-            register_docs = []
+            register_docs: list[Mapping[str, Any]] = []
             for entry in entry_list[start_pos : start_pos + 1000]:
                 exists = True
                 es_doc = entry.get_es_document(entity_attrs=entity_attrs)
@@ -548,7 +617,7 @@ class AdvancedSearchService:
                     register_docs.append(es_doc)
 
             if register_docs:
-                es.bulk(body=register_docs)
+                es.bulk_entries(register_docs)
             start_pos = start_pos + 1000
 
         # delete
@@ -557,13 +626,158 @@ class AdvancedSearchService:
         )
         for entry_id in set(entry_ids_from_es) - set(entry_ids_from_db):
             if not is_update:
-                Logger.warning("Delete elasticsearch document (entry_id: %s)" % entry.id)
+                Logger.warning("Delete elasticsearch document (entry_id: %s)" % entry_id)
             try:
-                es.delete(id=entry_id)
+                es.delete_entry(entry_id)
             except NotFoundError:
                 pass
 
-        es.indices.refresh()
+        es.refresh_index()
+
+
+def resolve_import_entry_references(params: ImportEntryParams) -> list[dict[str, Any]]:
+    """Resolve name based references in import params into database ids.
+
+    Returns the entries in the dict shape ``EntryCreateSerializer`` /
+    ``EntryUpdateSerializer`` consume, which is the same shape the DRF serializer
+    used to build in its ``validate``.  References that cannot be resolved become
+    ``0`` (or ``None``) so the downstream model serializers report them per entry
+    instead of aborting the whole import.
+    """
+
+    def _object(val: Any, refs: list[Entity]) -> int | None:
+        if not val:
+            return None
+        # Compatibility: a bare string matches the first entry that shares the
+        # name across any referred entity.  The entity-qualified dict is safer
+        # and preferred, this branch only serves legacy payloads.
+        if isinstance(val, str):
+            if len(refs) >= 2:
+                Logger.warning(
+                    "ambiguous object given: entry name(%s), entity names(%s)",
+                    val,
+                    [x.name for x in refs],
+                )
+            ref_entry: Entry | None = Entry.objects.filter(name=val, schema__in=refs).first()
+            return ref_entry.id if ref_entry else 0
+        if isinstance(val, dict):
+            ref_entry = Entry.objects.filter(name=val["name"], schema__name=val["entity"]).first()
+            return ref_entry.id if ref_entry else 0
+        return None
+
+    def _named_object(val: dict[str, Any], refs: list[Entity], is_boolean: bool) -> dict[str, Any]:
+        """Convert a named-object value of ``{<name>: <referral>}`` shape.
+
+        For (ARRAY_)NAMED_OBJECT_BOOLEAN, the exported boolean flag lives either
+        inside the referral (``{name: .., entity: .., boolean: ..}``, the yaml
+        export shape) or beside the name key (``{<name>: <entry name>,
+        boolean: ..}``).  Accept both and carry the flag over, otherwise it is
+        dropped and the attribute value is never recognised as updated.
+        """
+        items = dict(val)
+        boolean: bool | None = None
+        if is_boolean and isinstance(items.get("boolean"), bool):
+            boolean = items.pop("boolean")
+        if not items:
+            return {}
+
+        name, referral = next(iter(items.items()))
+        if is_boolean and boolean is None and isinstance(referral, dict):
+            boolean = referral.get("boolean")
+
+        converted = {"name": name, "id": _object(referral, refs)}
+        if is_boolean:
+            converted["boolean"] = bool(boolean)
+        return converted
+
+    def _group(val: Any) -> int | None:
+        if val:
+            ref_group: Group | None = Group.objects.filter(name=val).first()
+            return ref_group.id if ref_group else 0
+        return None
+
+    def _role(val: Any) -> int | None:
+        if val:
+            ref_role: Role | None = Role.objects.filter(name=val).first()
+            return ref_role.id if ref_role else 0
+        return None
+
+    def _convert(value: Any, attr_info: dict[str, Any]) -> Any:
+        attr_type: int = attr_info["type"]
+        refs: list[Entity] = attr_info["refs"]
+        # _NAMED types also carry the BOOLEAN bit when they hold a boolean flag
+        is_boolean_named = bool(attr_type & AttrType._NAMED and attr_type & AttrType.BOOLEAN)
+
+        if attr_type & AttrType._ARRAY:
+            if not isinstance(value, list):
+                return value
+            converted: list[Any] = list(value)
+            for i, child_value in enumerate(value):
+                if attr_type & AttrType.OBJECT:
+                    if attr_type & AttrType._NAMED:
+                        if not isinstance(child_value, dict):
+                            return converted
+                        converted[i] = _named_object(child_value, refs, is_boolean_named)
+                    else:
+                        converted[i] = _object(child_value, refs)
+                if attr_type & AttrType.GROUP:
+                    converted[i] = _group(child_value)
+                if attr_type & AttrType.ROLE:
+                    converted[i] = _role(child_value)
+            return converted
+
+        converted_value = value
+        if attr_type & AttrType.OBJECT:
+            if attr_type & AttrType._NAMED:
+                if not isinstance(value, dict):
+                    return converted_value
+                converted_value = _named_object(value, refs, is_boolean_named)
+            else:
+                converted_value = _object(value, refs)
+        if attr_type & AttrType.GROUP:
+            converted_value = _group(converted_value)
+        if attr_type & AttrType.ROLE:
+            converted_value = _role(converted_value)
+        return converted_value
+
+    entity: Entity | None = Entity.objects.filter(name=params.entity, is_active=True).first()
+    entity_attrs: dict[str, dict[str, Any]] = (
+        {
+            entity_attr.name: {
+                "id": entity_attr.id,
+                "type": entity_attr.type,
+                "refs": [x for x in entity_attr.referral.filter(is_active=True)],
+            }
+            for entity_attr in entity.attrs.filter(is_active=True)
+        }
+        if entity
+        else {}
+    )
+
+    entries: list[dict[str, Any]] = []
+    for entry in params.entries:
+        attrs: list[dict[str, Any]] = []
+        for attr in entry.attrs:
+            attr_info = entity_attrs.get(attr.name)
+            if attr_info is None:
+                # Keep the attribute so the model serializer reports it.  No
+                # ``id`` key is added, exactly like the former DRF validate, so
+                # the serializer still reports it as a required field.
+                attrs.append({"name": attr.name, "value": attr.value})
+                continue
+            attrs.append(
+                {
+                    "name": attr.name,
+                    "value": _convert(attr.value, attr_info),
+                    "id": attr_info["id"],
+                }
+            )
+        entry_data: dict[str, Any] = {"name": entry.name, "attrs": attrs}
+        if entry.id is not None:
+            entry_data["id"] = entry.id
+        entries.append(entry_data)
+
+    return entries
 
 
 class EntryImportPreviewService:
@@ -864,7 +1078,7 @@ def _load_preview_baselines(job: Job) -> dict[str, dict[str, Any]] | None:
     a file long enough to be truncated records no values for the rows it could
     not list, and those rows import the way they always have.
     """
-    preview_job_id = json.loads(job.params).get("preview_job_id")
+    preview_job_id = job.get_typed_params(ImportEntryParams).preview_job_id
     if not preview_job_id:
         return None
 
@@ -898,4 +1112,4 @@ def _is_stale(
         return True
 
     current = _latest_value_ids(entry, [int(x["id"]) for x in entry_data.get("attrs", [])])
-    return current != baseline["values"]
+    return bool(current != baseline["values"])

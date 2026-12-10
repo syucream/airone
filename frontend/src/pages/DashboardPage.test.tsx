@@ -60,7 +60,12 @@ describe("DashboardPage", () => {
     Object.defineProperty(window, "django_context", {
       value: {
         user: {
-          is_superuser: false,
+          id: 1,
+          username: "user1",
+          isSuperuser: false,
+          isReadonly: false,
+          parentUser: null,
+          email: "user1@example.com",
         },
       },
       writable: true,
@@ -125,10 +130,14 @@ describe("DashboardPage", () => {
   });
 
   describe("loading state", () => {
-    test("should show loading indicator initially", async () => {
+    test("should show loading indicator until categories arrive", async () => {
+      let finishRequest!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finishRequest = resolve;
+      });
       server.use(
         http.get("http://localhost/category/api/v2/", async () => {
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          await pending;
           return HttpResponse.json(mockCategories);
         }),
       );
@@ -138,6 +147,8 @@ describe("DashboardPage", () => {
       });
 
       expect(screen.getByTestId("loading")).toBeInTheDocument();
+      finishRequest();
+      expect(await screen.findByText("Category A")).toBeVisible();
     });
   });
 

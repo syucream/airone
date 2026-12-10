@@ -30,12 +30,13 @@ def edit(request: HttpRequest, group_id: int) -> HttpResponse:
     if not Group.objects.filter(id=group_id).exists():
         return HttpResponse("Failed to get group of specified id", status=400)
 
-    group = cast(Group, Group.objects.get(id=group_id))
+    group = Group.objects.get(id=group_id)
 
     # set selected group information
     context: dict[str, Any] = {
         "default_group_id": int(group_id),
         "current_group_name": group.name,
+        "current_group_display_name": group.display_name,
         "current_group_members": User.objects.filter(groups__id=group.id, is_active=True).order_by(
             "username"
         ),
@@ -50,7 +51,7 @@ def edit(request: HttpRequest, group_id: int) -> HttpResponse:
             "name": x.name,
             "members": User.objects.filter(groups__id=x.id, is_active=True).order_by("username"),
         }
-        for x in Group.objects.filter(is_active=True)  # type: ignore[misc]
+        for x in Group.objects.filter(is_active=True)
     ]
 
     # set all user
@@ -72,11 +73,12 @@ def edit(request: HttpRequest, group_id: int) -> HttpResponse:
         {
             "name": "users",
             "type": list,
-            "checker": lambda x: (
-                all([User.objects.filter(id=u).exists() for u in x.get("users", [])])
+            "checker": lambda x: all(
+                [User.objects.filter(id=u).exists() for u in x.get("users", [])]
             ),
         },
         {"name": "parent_group", "type": str, "omittable": True},
+        {"name": "display_name", "type": str, "omittable": True},
     ]
 )
 @check_superuser
@@ -84,7 +86,7 @@ def do_edit(request: HttpRequest, group_id: int, recv_data: dict[str, Any]) -> H
     if not Group.objects.filter(id=group_id).exists():
         return HttpResponse("Failed to get group of specified id", status=400)
 
-    group = cast(Group, Group.objects.get(id=group_id))
+    group = Group.objects.get(id=group_id)
     if Group.objects.filter(name=recv_data["name"]).exists():
         same_name_group = Group.objects.get(name=recv_data["name"])
 
@@ -107,13 +109,12 @@ def do_edit(request: HttpRequest, group_id: int, recv_data: dict[str, Any]) -> H
 
     # update group_name with specified one
     group.name = recv_data["name"]
-    group.parent_group = cast(
-        Group | None,
-        Group.objects.filter(
-            id=recv_data.get("parent_group", 0),
-            is_active=True,  # type: ignore[misc]
-        ).first(),
-    )
+    if "display_name" in recv_data:
+        group.display_name = recv_data["display_name"]
+    group.parent_group = Group.objects.filter(
+        id=recv_data.get("parent_group", 0),
+        is_active=True,
+    ).first()
     group.save()
 
     if job_register_referrals:
@@ -139,6 +140,7 @@ def do_edit(request: HttpRequest, group_id: int, recv_data: dict[str, Any]) -> H
 def create(request: HttpRequest) -> HttpResponse:
     context: dict[str, Any] = {
         "default_group_id": 0,
+        "current_group_display_name": "",
         "submit_ref": "/group/do_create",
     }
 
@@ -149,7 +151,7 @@ def create(request: HttpRequest) -> HttpResponse:
             "name": x.name,
             "members": User.objects.filter(groups__id=x.id, is_active=True).order_by("username"),
         }
-        for x in Group.objects.filter(is_active=True)  # type: ignore[misc]
+        for x in Group.objects.filter(is_active=True)
     ]
 
     # set all user
@@ -171,29 +173,28 @@ def create(request: HttpRequest) -> HttpResponse:
         {
             "name": "name",
             "type": str,
-            "checker": lambda x: (x["name"] and not Group.objects.filter(name=x["name"]).exists()),
+            "checker": lambda x: x["name"] and not Group.objects.filter(name=x["name"]).exists(),
         },
         {
             "name": "users",
             "type": list,
-            "checker": lambda x: (
-                all([User.objects.filter(id=u).exists() for u in x.get("users", [])])
+            "checker": lambda x: all(
+                [User.objects.filter(id=u).exists() for u in x.get("users", [])]
             ),
         },
         {"name": "parent_group", "type": str, "omittable": True},
+        {"name": "display_name", "type": str, "omittable": True},
     ]
 )
 @check_superuser
 def do_create(request: HttpRequest, recv_data: dict[str, Any]) -> HttpResponse:
     new_group = Group(
         name=recv_data["name"],
-        parent_group=cast(
-            Group | None,
-            Group.objects.filter(
-                id=recv_data.get("parent_group", 0),
-                is_active=True,  # type: ignore[misc]
-            ).first(),
-        ),
+        display_name=recv_data.get("display_name", ""),
+        parent_group=Group.objects.filter(
+            id=recv_data.get("parent_group", 0),
+            is_active=True,
+        ).first(),
     )
     new_group.save()
 
@@ -235,11 +236,12 @@ def export(request: HttpRequest) -> HttpResponse:
         "User": [],
     }
 
-    for group in Group.objects.filter(is_active=True):  # type: ignore[misc]
+    for group in Group.objects.filter(is_active=True):
         data["Group"].append(
             {
                 "id": group.id,
                 "name": group.name,
+                "display_name": group.display_name,
             }
         )
 
@@ -309,13 +311,18 @@ def do_import_user_and_group(request: HttpRequest, context: str) -> HttpResponse
                 )
 
             group.name = group_data["name"]
+            if "display_name" in group_data:
+                group.display_name = group_data["display_name"]
             group.save()
         else:
             # update group by name
             group = Group.objects.filter(name=group_data["name"]).first()
             if not group:
                 # create group
-                group = Group(name=group_data["name"])
+                group = Group(
+                    name=group_data["name"],
+                    display_name=group_data.get("display_name", ""),
+                )
             group.save()
 
     # update or create user

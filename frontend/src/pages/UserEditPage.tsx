@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Box, Button, Container, Typography } from "@mui/material";
 import { useSnackbar } from "notistack";
-import { FC, useEffect, useMemo, useState } from "react";
+import { FC, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useNavigate } from "react-router";
 
@@ -14,10 +14,11 @@ import { UserForm } from "components/user/UserForm";
 import { UserPasswordFormModal } from "components/user/UserPasswordFormModal";
 import { schema, Schema } from "components/user/userForm/UserFormSchema";
 import { useFormNotification } from "hooks/useFormNotification";
+import { useIdParams } from "hooks/useIdParams";
 import { usePageTitle } from "hooks/usePageTitle";
 import { usePagodaSWR } from "hooks/usePagodaSWR";
 import { usePrompt } from "hooks/usePrompt";
-import { useTypedParams } from "hooks/useTypedParams";
+import { useTranslation } from "hooks/useTranslation";
 import { aironeApiClient } from "repository/AironeApiClient";
 import { topPath, usersPath, loginPath } from "routes/Routes";
 import { TITLE_TEMPLATES } from "services";
@@ -28,19 +29,23 @@ import {
 import { ServerContext } from "services/ServerContext";
 
 export const UserEditPage: FC = () => {
-  const { userId } = useTypedParams<{ userId?: number }>({ allowEmpty: true });
+  const { userId } = useIdParams({ optional: ["userId"] });
   const willCreate = userId == null;
 
   const navigate = useNavigate();
   const { enqueueSnackbar } = useSnackbar();
-  const { enqueueSubmitResult } = useFormNotification("ユーザ", willCreate);
-
+  const { t } = useTranslation();
+  const { enqueueSubmitResult } = useFormNotification(
+    t("common.target.user"),
+    willCreate,
+  );
   const {
     data: user,
     isLoading: userLoading,
     mutate: refreshUser,
-  } = usePagodaSWR(userId ? ["user", userId] : null, () =>
-    aironeApiClient.getUser(userId!),
+  } = usePagodaSWR(
+    userId ? ["user", userId] : null,
+    userId ? () => aironeApiClient.getUser(userId) : null,
   );
 
   // Fill schema-required defaults for optional API fields.
@@ -51,6 +56,7 @@ export const UserEditPage: FC = () => {
             username: user.username,
             email: user.email ?? "",
             isSuperuser: user.isSuperuser ?? false,
+            isReadonly: false,
             tokenLifetime: user.token?.lifetime ?? 0,
           }
         : undefined,
@@ -58,8 +64,9 @@ export const UserEditPage: FC = () => {
   );
 
   const {
-    formState: { isValid, isDirty, isSubmitting, isSubmitSuccessful },
+    formState: { isValid, isDirty, isSubmitting },
     handleSubmit,
+    reset,
     setError,
     control,
   } = useForm<Schema>({
@@ -71,18 +78,16 @@ export const UserEditPage: FC = () => {
     resetOptions: { keepDirtyValues: true },
   });
 
-  usePrompt(
-    isDirty && !isSubmitSuccessful,
-    "編集した内容は失われてしまいますが、このページを離れてもよろしいですか？",
+  usePrompt(isDirty && !isSubmitting, t("user.edit.confirmLeave"));
+
+  usePageTitle(
+    userLoading ? t("user.edit.loading") : TITLE_TEMPLATES.userEdit,
+    {
+      prefix:
+        user?.username ??
+        (willCreate ? t("user.edit.newUserPrefix") : undefined),
+    },
   );
-
-  useEffect(() => {
-    isSubmitSuccessful && navigate(usersPath());
-  }, [isSubmitSuccessful, navigate]);
-
-  usePageTitle(userLoading ? "読み込み中..." : TITLE_TEMPLATES.userEdit, {
-    prefix: user?.username ?? (willCreate ? "新規作成" : undefined),
-  });
 
   // These state variables and handlers are used for password reset feature
   const [openModal, setOpenModal] = useState(false);
@@ -109,7 +114,7 @@ export const UserEditPage: FC = () => {
         serverContext?.user?.id != null &&
         user.parentUser === serverContext.user.id,
     ];
-  }, [user?.id, user?.parentUser]);
+  }, [user]);
 
   const handleSubmitOnValid = async (user: Schema) => {
     try {
@@ -119,6 +124,7 @@ export const UserEditPage: FC = () => {
           user.password ?? "",
           user.email,
           user.isSuperuser,
+          user.isReadonly,
         );
       } else {
         await aironeApiClient.updateUser(
@@ -129,12 +135,24 @@ export const UserEditPage: FC = () => {
           user.tokenLifetime,
         );
       }
+      if (!isCreateMode) {
+        await refreshUser();
+        reset(user);
+      }
       enqueueSubmitResult(true);
+      if (isCreateMode) {
+        reset(user);
+        navigate(usersPath());
+      }
     } catch (e) {
       if (e instanceof Error && isResponseError(e)) {
         await extractAPIException<Schema>(
           e,
-          (message) => enqueueSubmitResult(false, `詳細: "${message}"`),
+          (message) =>
+            enqueueSubmitResult(
+              false,
+              t("user.edit.submitFailureDetail", { message }),
+            ),
           (name, message) => {
             setError(name, { type: "custom", message: message });
             enqueueSubmitResult(false);
@@ -162,11 +180,14 @@ export const UserEditPage: FC = () => {
       if (e instanceof Response) {
         const json = await e.json();
         const reason = json["code"];
-        enqueueSnackbar(`Token の更新に失敗しました。詳細: ${reason}`, {
-          variant: "error",
-        });
+        enqueueSnackbar(
+          t("user.edit.tokenUpdateFailureWithReason", { reason }),
+          {
+            variant: "error",
+          },
+        );
       } else {
-        enqueueSnackbar(`Token の更新に失敗しました。`, {
+        enqueueSnackbar(t("user.edit.tokenUpdateFailure"), {
           variant: "error",
         });
       }
@@ -180,13 +201,13 @@ export const UserEditPage: FC = () => {
           Top
         </Typography>
         <Typography component={AironeLink} to={usersPath()}>
-          ユーザ管理
+          {t("user.list.pageTitle")}
         </Typography>
-        <Typography color="textPrimary">ユーザ情報の設定</Typography>
+        <Typography color="textPrimary">{t("user.edit.pageTitle")}</Typography>
       </AironeBreadcrumbs>
       <PageHeader
-        title={user != null ? user.username : "新規ユーザの作成"}
-        description={user != null ? "ユーザ編集" : undefined}
+        title={user != null ? user.username : t("user.edit.newUserTitle")}
+        description={user != null ? t("user.edit.description") : undefined}
       >
         <Box display="flex" justifyContent="center">
           <Box mx="4px">
@@ -196,14 +217,14 @@ export const UserEditPage: FC = () => {
               disabled={isCreateMode || !(isMyself || isSuperuser || isCoUser)}
               onClick={handleOpenModal}
             >
-              パスワードの再設定
+              {t("user.edit.resetPassword")}
             </Button>
             <UserPasswordFormModal
               userId={user?.id ?? 0}
               openModal={openModal}
               onClose={handleCloseModal}
               onSubmitSuccess={() => {
-                enqueueSnackbar("パスワードを変更しました", {
+                enqueueSnackbar(t("user.edit.passwordChanged"), {
                   variant: "success",
                 });
 
@@ -224,10 +245,10 @@ export const UserEditPage: FC = () => {
                   disabled={isCreateMode || !(isMyself || isCoUser)}
                   onClick={handleOpen}
                 >
-                  Access Token をリフレッシュ
+                  {t("user.edit.refreshToken")}
                 </Button>
               )}
-              dialogTitle="AccessTokenを更新してもよろしいですか？ ※現在入力中の項目はリセットされます"
+              dialogTitle={t("user.edit.refreshTokenConfirm")}
               onClickYes={() => handleRefreshToken()}
             />
           </Box>
@@ -244,9 +265,7 @@ export const UserEditPage: FC = () => {
             isCreateMode={isCreateMode}
             isMyself={isMyself}
             isCoUser={isCoUser}
-            isSubmittable={
-              isDirty && isValid && !isSubmitting && !isSubmitSuccessful
-            }
+            isSubmittable={isDirty && isValid && !isSubmitting}
             handleSubmit={handleSubmit(handleSubmitOnValid)}
             handleCancel={handleCancel}
           />

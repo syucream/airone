@@ -3,7 +3,6 @@ from typing import Any, cast
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.tokens import default_token_generator
-from django.contrib.sites.shortcuts import get_current_site
 from django.core.mail import EmailMultiAlternatives
 from django.db.models import QuerySet
 from django.template import loader
@@ -11,28 +10,33 @@ from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import filters, generics, status, viewsets
 from rest_framework.authtoken.models import Token
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.generics import get_object_or_404
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer, Serializer
+from rest_framework.views import APIView
 
+from airone.exceptions import ImportDataError
 from airone.exceptions.model import UnexpectedAttributeType
 from airone.lib.acl import ACLType
-from airone.lib.drf import YAMLParser, YAMLRenderer
+from airone.lib.canonical import get_canonical_url_parts
+from airone.lib.configuration_export import ConfigurationExportAPI
+from airone.lib.drf import EnvelopeYAMLParser, IsSuperuser
+from airone.lib.text import normalize_search_text
 from airone.lib.types import AttrType
 from entry.models import AttributeValue, Entry
-from group.models import Group
 from user.api_v2.serializers import (
     PasswordResetConfirmSerializer,
     PasswordResetSerializer,
+    UserActivitySerializer,
     UserAuthSerializer,
     UserCreateSerializer,
-    UserExportSerializer,
     UserImportSerializer,
     UserListSerializer,
     UserMeSerializer,
@@ -42,6 +46,7 @@ from user.api_v2.serializers import (
     UserTokenSerializer,
     UserUpdateSerializer,
 )
+from user.import_service import import_users
 from user.models import User
 
 
@@ -141,7 +146,9 @@ class UserPermission(BasePermission):
             or current_user == obj
             or current_user == obj.parent_user,
             "destroy": current_user.is_superuser or current_user == obj.parent_user,
-            "update": current_user.is_superuser or current_user == obj,
+            "update": (
+                current_user.is_superuser or current_user == obj or current_user == obj.parent_user
+            ),
         }
         return permisson.get(view.action, False)
 
@@ -153,7 +160,7 @@ class SuperuserPermission(BasePermission):
 
 class UserActivityAPI(viewsets.GenericViewSet[User]):
     queryset = User.objects.none()
-    serializer_class = Serializer  # type: ignore[assignment]
+    serializer_class = UserActivitySerializer
     LIMIT_RECORDS = 10
     LIMIT_DAYS = 60
 
@@ -271,12 +278,13 @@ class UserActivityAPI(viewsets.GenericViewSet[User]):
                 "timestamp": attr_val.created_time,
             }
             for attr_val in qs
-            if (entry := attr_val.parent_attr.parent_entry)
-            if (attr := attr_val.parent_attr)
-            if (attr_schema := attr_val.parent_attr.schema)
-            if requesting_user.has_permission(entry, ACLType.Readable)
-            and requesting_user.has_permission(attr_schema, ACLType.Readable)
-            and requesting_user.has_permission(attr, ACLType.Readable)
+            if requesting_user.has_permission(
+                (entry := attr_val.parent_attr.parent_entry), ACLType.Readable
+            )
+            and requesting_user.has_permission(
+                (attr_schema := attr_val.parent_attr.schema), ACLType.Readable
+            )
+            and requesting_user.has_permission(attr_val.parent_attr, ACLType.Readable)
         ]
 
     def _get_activity_for_deleting_item(
@@ -392,11 +400,25 @@ class UserActivityAPI(viewsets.GenericViewSet[User]):
         return Response(activities)
 
 
+class UserSearchFilter(filters.SearchFilter):
+    def filter_queryset(self, request: Request, queryset: Any, view: APIView) -> Any:
+        terms = self.get_search_terms(request)
+        if not terms:
+            return queryset
+
+        normalized_terms = [normalize_search_text(term) for term in terms]
+        return [
+            user
+            for user in queryset
+            if all(term in normalize_search_text(user.username) for term in normalized_terms)
+        ]
+
+
 class UserAPI(viewsets.ModelViewSet[User]):
     queryset = User.objects.filter(is_active=True)
     permission_classes = [IsAuthenticated & UserPermission]
     pagination_class = PageNumberPagination
-    filter_backends = [DjangoFilterBackend, filters.OrderingFilter, filters.SearchFilter]
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter, UserSearchFilter]
     ordering = ["username"]
     search_fields = ["username"]
 
@@ -462,8 +484,9 @@ class UserTokenAPI(viewsets.ModelViewSet[Token]):
 
 
 class UserImportAPI(generics.GenericAPIView[Any]):
-    parser_classes = [YAMLParser]
+    parser_classes = [EnvelopeYAMLParser]
     serializer_class = UserImportSerializer
+    permission_classes = [IsAuthenticated & IsSuperuser]
 
     @extend_schema(responses={200: None})
     def post(self, request: Request) -> Response:
@@ -471,64 +494,17 @@ class UserImportAPI(generics.GenericAPIView[Any]):
         serializer = UserImportSerializer(data=import_datas)
         serializer.is_valid(raise_exception=True)
 
-        # TODO better to move the saving logic into the serializer
-        for user_data in import_datas:
-            for param in ["username", "groups", "email"]:
-                if param not in user_data:
-                    return Response("'%s' is required" % param, status=400)
-
-            user: User | None = None
-            if "id" in user_data:
-                # update user by id when id is specified
-                user = User.objects.filter(id=user_data["id"]).first()
-                if not user:
-                    return Response(
-                        "Specified id user does not exist(id:%s, user:%s)"
-                        % (user_data["id"], user_data["username"]),
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-                if (user.username != user_data["username"]) and (
-                    User.objects.filter(username=user_data["username"]).count() > 0
-                ):
-                    return Response(
-                        "New username is already used(id:%s, user:%s->%s)"
-                        % (user_data["id"], user.username, user_data["username"]),
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-            else:
-                # update user by username
-                user = User.objects.filter(username=user_data["username"]).first()
-                if not user:
-                    # create user
-                    user = User(username=user_data["username"])
-                    user.save()
-
-            user.username = user_data["username"]
-            user.email = user_data["email"]
-
-            new_groups: list[Group] = []
-            for group_name in user_data["groups"].split(","):
-                if group_name == "":
-                    continue
-                new_group: Group | None = Group.objects.filter(name=group_name).first()  # type: ignore[assignment]
-                if not new_group:
-                    return Response(
-                        "Specified group does not exist(user:%s, group:%s)"
-                        % (user_data["username"], group_name),
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-                new_groups.append(new_group)
-
-            user.groups.set(new_groups)
-            user.save()
+        try:
+            import_users(import_datas)
+        except ImportDataError as e:
+            return Response(str(e), status=status.HTTP_400_BAD_REQUEST)
 
         return Response()
 
 
-class UserExportAPI(generics.ListAPIView[User]):
-    queryset = User.objects.filter(is_active=True)
-    serializer_class = UserExportSerializer
-    renderer_classes = [YAMLRenderer]
+@extend_schema_view(post=extend_schema(operation_id="user_api_v2_export_create"))
+class UserExportAPI(ConfigurationExportAPI):
+    export_kind = "user"
 
 
 class UserPasswordAPI(generics.UpdateAPIView[User]):
@@ -590,19 +566,18 @@ class PasswordResetAPI(viewsets.GenericViewSet[Any]):
 
         UserModelClass = get_user_model()
         user_email = getattr(user, UserModelClass.get_email_field_name())
-        use_https = request.is_secure()
+        # Build the reset link from settings-derived parts instead of the
+        # client-controlled Host header (reset-link poisoning, CWE-640).
         token_generator = default_token_generator
-        current_site = get_current_site(request)
-        site_name = current_site.name
-        domain = current_site.domain
+        url_parts = get_canonical_url_parts(request)
         context = {
             "email": user_email,
             "uid": urlsafe_base64_encode(force_bytes(user.pk)),
             "user": user,
-            "domain": domain,
-            "site_name": site_name,
+            "domain": url_parts["domain"],
+            "site_name": url_parts["site_name"],
             "token": token_generator.make_token(user),
-            "protocol": "https" if use_https else "http",
+            "protocol": url_parts["protocol"],
         }
         self._send_mail(
             subject_template_name="registration/password_reset_subject.txt",
@@ -626,7 +601,7 @@ class PasswordResetAPI(viewsets.GenericViewSet[Any]):
                 "is_active": True,
             }
         )
-        if len(active_users) == 1 and active_users[0].has_usable_password():
+        if len(active_users) == 1 and active_users[0].can_reset_password:
             return active_users[0]
         else:
             return None
@@ -683,6 +658,16 @@ class UserAuthAPI(generics.UpdateAPIView[User]):
         )
 
     def patch(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        target: User = self.get_object()
+
+        # Switching the authentication type of another account hands that account
+        # over whenever the caller knows an LDAP password bound to the same
+        # username, so it is limited to the owner or a superuser.
+        if target.id != request.user.id and not request.user.is_superuser:
+            raise PermissionDenied(
+                "You don't have permission to change the authentication type of this user"
+            )
+
         serializer: BaseSerializer[Any] = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         serializer.save()

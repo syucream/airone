@@ -53,7 +53,30 @@ export const BaseAttributeTypes = {
   named: 1 << 11,
 };
 
-export const AttributeTypes: Record<string, { name: string; type: number }> = {
+export type AttributeTypeKey =
+  | "string"
+  | "array_string"
+  | "object"
+  | "array_object"
+  | "named_object"
+  | "array_named_object"
+  | "group"
+  | "array_group"
+  | "role"
+  | "array_role"
+  | "text"
+  | "boolean"
+  | "date"
+  | "datetime"
+  | "number"
+  | "array_number"
+  | "select"
+  | "multi_select";
+
+export const AttributeTypes: Record<
+  AttributeTypeKey,
+  { name: string; type: number }
+> = {
   string: {
     name: "string",
     type: BaseAttributeTypes.string,
@@ -151,6 +174,7 @@ export const JobStatuses = {
   TIMEOUT: 4,
   PROCESSING: 5,
   CANCELED: 6,
+  WARNING: 7,
 };
 
 // TODO manage it in the API side
@@ -184,10 +208,19 @@ export const JobOperations = {
   CREATE_ENTRY_V2: 27,
   EDIT_ENTRY_V2: 28,
   DELETE_ENTRY_V2: 29,
+  IMPORT_ROLE_V2: 30,
   BULK_EDIT_ENTRY: 31,
+  IMPORT_ENTITY_PREVIEW: 32,
+  IMPORT_ENTRY_PREVIEW: 33,
+  EXPORT_CONFIGURATION_V2: 34,
+  EDIT_ROLE: 36,
+  DELETE_ROLE: 37,
+  RESTORE_ROLE: 38,
+  EXPORT_JOB_HISTORY: 39,
+  ROLLBACK_BULK_UPDATE: 40,
 };
 
-export const JobRefreshIntervalMilliSec = 60 * 1000;
+export const JobRefreshIntervalMilliSec = 5 * 1000;
 
 export const TITLE_TEMPLATES = {
   userList: "User List",
