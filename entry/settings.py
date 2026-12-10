@@ -27,6 +27,9 @@ CONFIG = Settings(
         "AND_SEARCH_CHARACTER": "&",
         "OR_SEARCH_CHARACTER": "|",
         "ESCAPE_CHARACTERS": [
+            # The backslash must be escaped too, or it would escape the
+            # character after it (and "\\<" builds an invalid regexp).
+            "\\",
             "(",
             ")",
             "<",

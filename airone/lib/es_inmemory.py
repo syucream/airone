@@ -235,6 +235,9 @@ def _equals(stored: Any, wanted: Any) -> bool:
     return left == right
 
 
+_UNSUPPORTED_LUCENE_OPERATORS = frozenset("<&~@#")
+
+
 def _lucene_regexp_to_python(pattern: str) -> str:
     """Translate a Lucene regexp into the equivalent Python one.
 
@@ -268,6 +271,13 @@ def _lucene_regexp_to_python(pattern: str) -> str:
             out.append(char)
         elif char in "^$":
             out.append("\\" + char)
+        elif char in _UNSUPPORTED_LUCENE_OPERATORS:
+            # These are operators in Lucene (interval start, intersection,
+            # complement, any-string, empty-language) that Python cannot
+            # express. Pagoda escapes them, so one arriving bare means the
+            # caller built a pattern a real cluster would reject or read
+            # differently: fail loudly instead of matching it as a literal.
+            raise ValueError("unsupported Lucene regexp operator %r in %r" % (char, pattern))
         else:
             out.append(char)
         index += 1

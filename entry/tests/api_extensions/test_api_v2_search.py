@@ -115,6 +115,20 @@ class ViewTest(BaseViewTest):
             self.assertEqual(resp_data[0]["id"], entry.id)
             self.assertEqual(resp_data[0]["name"], entry.name)
 
+    def test_search_entry_with_backslash(self):
+        # A backslash must be searched for literally rather than leak into the
+        # Elasticsearch regexp, where it could escape the next character or
+        # build an invalid pattern ("\\<" made the cluster reject the query).
+        entry: Entry = self.add_entry(
+            self.user, "entry", self.entity, values={"val": "C:\\<dir>\\data"}
+        )
+        self.add_entry(self.user, "other", self.entity, values={"val": "data"})
+
+        for query in ["\\<", "\\d", ":\\"]:
+            resp = self.client.get("/entry/api/v2/search/", {"query": query})
+            self.assertEqual(resp.status_code, 200, query)
+            self.assertEqual([x["id"] for x in resp.json()], [entry.id], query)
+
     def test_serach_entry_with_regexp(self):
         entry: Entry = self.add_entry(
             self.user,

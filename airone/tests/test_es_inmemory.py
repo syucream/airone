@@ -116,6 +116,17 @@ class RegexpTest(EngineTestBase):
         self.index(1, doc("a(b)c"))
         self.assertEqual(self.names({"query": {"regexp": {"name": ".*a\\(b\\)c.*"}}}), ["a(b)c"])
 
+    def test_bare_lucene_operators_are_rejected(self):
+        # A real cluster rejects "<" that does not start a valid interval
+        # ("<1-3>") and reads "&", "~", "@" and "#" as operators. Matching
+        # them literally here would hide such a query bug in lite mode.
+        self.index(1, doc("a<b"))
+        for pattern in [".*a<b.*", ".*a&b.*", ".*~a.*", ".*@.*", ".*#.*"]:
+            with self.assertRaises(ValueError, msg=pattern):
+                self.names({"query": {"regexp": {"name": pattern}}})
+        self.assertEqual(self.names({"query": {"regexp": {"name": ".*a\\<b.*"}}}), ["a<b"])
+        self.assertEqual(self.names({"query": {"regexp": {"name": ".*a[<]b.*"}}}), ["a<b"])
+
     def test_pattern_is_fully_anchored(self):
         # Lucene's regexp must match the whole value, unlike Python's re.search.
         self.index(1, doc("prefix-value-suffix"))
