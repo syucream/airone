@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Any, Optional, Union, cast
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Prefetch, Q, QuerySet
 from elasticsearch import NotFoundError
 from simple_history.models import HistoricalRecords
@@ -121,6 +121,64 @@ class AttributeValue(models.Model):
 
     def get_status(self, val: int) -> int:
         return self.status & val
+
+    def to_input_value(self) -> Any:
+        """Convert this stored value into the input form accepted by add_value()."""
+        value: Any
+        match self.data_type:
+            case AttrType.STRING | AttrType.TEXT | AttrType.NUMBER:
+                value = self.value
+            case AttrType.BOOLEAN:
+                value = self.boolean
+            case AttrType.DATE:
+                value = self.date.isoformat() if self.date else None
+            case AttrType.DATETIME:
+                value = self.datetime.isoformat() if self.datetime else None
+            case AttrType.OBJECT:
+                value = self.referral.id if self.referral else None
+            case AttrType.GROUP:
+                value = self.group.id if self.group else None
+            case AttrType.ROLE:
+                value = self.role.id if self.role else None
+            case AttrType.NAMED_OBJECT:
+                value = {
+                    "name": self.value or "",
+                    "id": self.referral.id if self.referral else None,
+                }
+            case AttrType.NAMED_OBJECT_BOOLEAN:
+                value = {
+                    "name": self.value or "",
+                    "id": self.referral.id if self.referral else None,
+                    "boolean": self.boolean,
+                }
+            case AttrType.ARRAY_STRING | AttrType.ARRAY_NUMBER | AttrType.MULTI_SELECT:
+                value = [item.value for item in self.data_array.all()]
+            case AttrType.ARRAY_OBJECT:
+                value = [item.referral.id for item in self.data_array.all() if item.referral]
+            case AttrType.ARRAY_GROUP:
+                value = [item.group.id for item in self.data_array.all() if item.group]
+            case AttrType.ARRAY_ROLE:
+                value = [item.role.id for item in self.data_array.all() if item.role]
+            case AttrType.ARRAY_NAMED_OBJECT:
+                value = [
+                    {
+                        "name": item.value or "",
+                        "id": item.referral.id if item.referral else None,
+                    }
+                    for item in self.data_array.all()
+                ]
+            case AttrType.ARRAY_NAMED_OBJECT_BOOLEAN:
+                value = [
+                    {
+                        "name": item.value or "",
+                        "id": item.referral.id if item.referral else None,
+                        "boolean": item.boolean,
+                    }
+                    for item in self.data_array.all()
+                ]
+            case _:
+                value = self.value
+        return value
 
     def clone(self, user: User, **extra_params: Any) -> "AttributeValue":
         cloned_value = AttributeValue.objects.get(id=self.id)
@@ -1979,12 +2037,29 @@ class Entry(ACLBase):
     def save_autoname(
         self, past_path: list[int] | None = None, *, name_changed: bool = False
     ) -> None:
-        """Save the generated name and propagate name changes to referring entries.
+        """Save generated names and reindex entries affected by automatic renames.
 
         Set name_changed when the caller has already changed and saved the name.
         """
-        if past_path is None:
-            past_path = []
+        renamed_ids: set[int] = set()
+        self._save_autoname(past_path or [], name_changed, renamed_ids)
+        if not renamed_ids:
+            return
+
+        def reindex_renamed_entries() -> None:
+            referrers = Entry.get_referred_entries(list(renamed_ids))
+            entries = Entry.objects.filter(
+                Q(pk__in=renamed_ids) | Q(pk__in=referrers.values("pk")), is_active=True
+            )
+            es = ESS()
+            for entry in entries.iterator():
+                entry.register_es(es)
+
+        transaction.on_commit(reindex_renamed_entries)
+
+    def _save_autoname(
+        self, past_path: list[int], name_changed: bool, renamed_ids: set[int]
+    ) -> None:
         autoname = self.autoname
         if self.name != autoname:
             name_changed = True
@@ -1998,6 +2073,7 @@ class Entry(ACLBase):
                 self.name = autoname
 
             self.save(update_fields=["name"])
+            renamed_ids.add(self.id)
 
         # A caller may have already saved a manually changed name.
         if not name_changed:
@@ -2010,7 +2086,7 @@ class Entry(ACLBase):
                 continue
 
             if referred_item.schema.item_name_type == ItemNameType.ATTR:
-                referred_item.save_autoname(past_path + [self.id])
+                referred_item._save_autoname(past_path + [self.id], False, renamed_ids)
 
     def add_alias(self, name: str) -> "AliasEntry":
         # validate name that is not duplicated with other Item names and Aliases in this model

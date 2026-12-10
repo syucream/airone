@@ -9,6 +9,7 @@ from django.core import mail
 from django.test import override_settings
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
+from rest_framework import status
 from rest_framework.authtoken.models import Token
 
 from airone.lib.test import AironeViewTest, DisableStderr, with_airone_settings
@@ -79,6 +80,23 @@ class UserAuthenticationAPITest(UserFixtureMixin, AironeViewTest):
         self.assertEqual(resp.status_code, 200)
 
         mock_email.assert_called_once()
+
+    @mock.patch("user.api_v2.views.EmailMultiAlternatives")
+    def test_password_reset_does_not_email_ineligible_users(self, mock_email):
+        users = [
+            User.objects.create(username="empty-password", email="empty@example.com"),
+            self._create_user("ldap-user", authenticate_type=User.AuthenticateType.AUTH_TYPE_LDAP),
+        ]
+        for user in users:
+            with self.subTest(username=user.username):
+                resp = self.client.post(
+                    "/user/api/v2/password_reset",
+                    json.dumps({"username": user.username}),
+                    "application/json",
+                )
+                self.assertEqual(resp.status_code, 400)
+
+        mock_email.assert_not_called()
 
     def test_password_reset_with_unknown_user(self):
         params = {
@@ -241,6 +259,59 @@ class UserAuthenticationAPITest(UserFixtureMixin, AironeViewTest):
             "/user/api/v2/password_reset/confirm", json.dumps(params), "application/json"
         )
         self.assertEqual(resp.status_code, 400)
+
+    def _confirm_password_reset(self, user, password="new-password"):
+        params = {
+            "uidb64": urlsafe_base64_encode(force_bytes(user.pk)),
+            "token": default_token_generator.make_token(user),
+            "password1": password,
+            "password2": password,
+        }
+        return self.client.post(
+            "/user/api/v2/password_reset/confirm", json.dumps(params), "application/json"
+        )
+
+    def test_password_reset_confirm_with_empty_password_user(self):
+        # Accounts without a password (service, LDAP, SSO and imported users)
+        # store an empty password, which has_usable_password() reports as
+        # usable. The reset flow must still refuse them.
+        user = User.objects.create(username="empty-password", email="empty@example.com")
+        self.assertEqual(user.password, "")
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(User.objects.get(id=user.id).password, "")
+
+    def test_password_reset_confirm_with_unusable_password_user(self):
+        user = self._create_user("unusable-password")
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(User.objects.get(id=user.id).has_usable_password())
+
+    def test_password_reset_confirm_with_non_local_user(self):
+        user = self._create_user(
+            "ldap-user", authenticate_type=User.AuthenticateType.AUTH_TYPE_LDAP
+        )
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(User.objects.get(id=user.id).check_password("ldap-user"))
+
+    def test_password_reset_confirm_with_inactive_user(self):
+        user = self._create_user("inactive-user")
+        user.is_active = False
+        user.save(update_fields=["is_active"])
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(User.objects.get(id=user.id).check_password("inactive-user"))
 
     def test_patch_user_password(self):
         user = self.guest_login()
@@ -485,3 +556,19 @@ class UserAuthenticationAPITest(UserFixtureMixin, AironeViewTest):
 
         resp = self.client.post("/user/api/v2/%d/token/" % other_user.id)
         self.assertEqual(resp.status_code, 403)
+
+    def test_post_change_auth_of_another_user_is_forbidden(self):
+        self.guest_login()
+        target = self._create_user("target")
+
+        # Switching another account to LDAP would hand it over to whoever knows an
+        # LDAP password bound to the same username.
+        resp = self.client.patch(
+            "/user/api/v2/%d/auth" % target.id,
+            json.dumps({"ldap_password": "CORRECT_PASSWORD"}),
+            "application/json",
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        target.refresh_from_db()
+        self.assertEqual(target.authenticate_type, User.AuthenticateType.AUTH_TYPE_LOCAL)
