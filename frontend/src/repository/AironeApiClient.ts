@@ -187,6 +187,7 @@ class AironeApiClient {
     password: string,
     email?: string,
     isSuperuser?: boolean,
+    isReadonly?: boolean,
   ): Promise<UserCreate> {
     return await this.user.userApiV2Create(
       {
@@ -195,6 +196,7 @@ class AironeApiClient {
           email: email,
           password: password,
           isSuperuser: isSuperuser,
+          isReadonly: isReadonly,
         },
       },
       {
@@ -368,6 +370,7 @@ class AironeApiClient {
     webhooks: Array<WebhookCreateUpdate>,
     isolationRules: Array<IsolationParentCreateUpdate> = [],
     deleteChainExcludeEntities: Array<number> = [],
+    bulkOperationsReadonly?: boolean,
   ): Promise<void> {
     await this.entity.entityApiV2Update(
       {
@@ -382,6 +385,7 @@ class AironeApiClient {
           webhooks: webhooks,
           isolationRules: isolationRules,
           deleteChainExcludeEntities: deleteChainExcludeEntities,
+          bulkOperationsReadonly: bulkOperationsReadonly,
         },
       },
       {
@@ -1247,6 +1251,7 @@ class AironeApiClient {
     referralIncludeModelIds: number[] = [],
     referralExcludeModelIds: number[] = [],
     splitArrayValues?: boolean,
+    columnOrder?: string[],
   ): Promise<void> {
     await this.entry.entryApiV2AdvancedSearchResultExportCreate(
       {
@@ -1258,6 +1263,7 @@ class AironeApiClient {
           isAllEntities: isAllEntities,
           exportStyle: format,
           splitArrayValues,
+          columnOrder,
           hintEntry: hintEntry,
           referralName: referralName,
           ...(referralIncludeModelIds.length > 0

@@ -55,6 +55,10 @@ class EmptyParams(JobParamsModel):
     pass
 
 
+class DeleteEntryV2Params(JobParamsModel):
+    is_bulk: bool = False
+
+
 class AttributeValue(JobParamsModel):
     """Attribute input whose value depends on its entity attribute definition."""
 
@@ -178,6 +182,7 @@ class SearchExportParams(JobParamsModel):
     hint_entry: dict[str, Any] | None = None
     join_attrs: list[JoinAttrParams] = Field(default_factory=list)
     is_all_entities: bool = False
+    column_order: list[str] = Field(default_factory=list)
 
     @field_validator("entities", mode="before")
     @classmethod
@@ -444,6 +449,7 @@ class EditEntityV2Params(JobParamsModel):
     item_name_pattern: str | None = None
     item_name_type: str | None = None
     is_toplevel: bool | None = None
+    bulk_operations_readonly: bool | None = None
     attrs: list[EditEntityAttrV2Params] = Field(default_factory=list)
     webhooks: list[EditWebhookParams] = Field(default_factory=list)
     isolation_rules: list[IsolationRuleParams] = Field(default_factory=list)
@@ -604,7 +610,7 @@ CORE_JOB_PARAMS: dict[int, ParamsContract] = _build_core_registry(
         (26, EmptyParams),
         (27, CreateEntryV2Params),
         (28, EntryV2Params),
-        (29, EmptyParams),
+        (29, DeleteEntryV2Params),
         (30, RoleImportParams),
         (31, BulkEditParams),
         (32, ImportEntityPreviewParams),

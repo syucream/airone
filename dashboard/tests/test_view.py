@@ -1,12 +1,13 @@
 import errno
 import json
+import re
 from datetime import date, datetime, timezone
 from unittest.mock import Mock, mock_open, patch
 
 import yaml
 from django.urls import reverse
 
-from airone.lib.test import AironeViewTest
+from airone.lib.test import AironeViewTest, with_airone_settings
 from airone.lib.types import (
     AttrType,
 )
@@ -277,10 +278,10 @@ class ViewTest(AironeViewTest):
         # check result is set at cache
         csv_contents = [x for x in job.get_cache().splitlines() if x]
         self.assertEqual(len(csv_contents), 3)
-        self.assertEqual(csv_contents[0], "Name,Entity,attr")
+        self.assertEqual(csv_contents[0], "Entity,Name,attr")
         self.assertEqual(
             sorted(csv_contents[1:]),
-            sorted(["entry-5,entity-0,data-5", "entry-5,entity-1,data-5"]),
+            sorted(["entity-0,entry-5,data-5", "entity-1,entry-5,data-5"]),
         )
 
         ###
@@ -979,12 +980,12 @@ class ViewTest(AironeViewTest):
 
         # checks all attribute are exported in order of specified sequence
         self.assertEqual(
-            csv_contents[0], "Name,Entity,%s" % ",".join([x["name"] for x in exporting_attrs])
+            csv_contents[0], "Entity,Name,%s" % ",".join([x["name"] for x in exporting_attrs])
         )
 
         # checks all data value are exported
         self.assertEqual(
-            csv_contents[1], "entry,Entity,%s" % ",".join([x["value"] for x in exporting_attrs])
+            csv_contents[1], "Entity,entry,%s" % ",".join([x["value"] for x in exporting_attrs])
         )
 
     @patch(
@@ -1032,8 +1033,8 @@ class ViewTest(AironeViewTest):
         # verifying result has referral entry's infomations
         csv_contents = [x for x in Job.objects.last().get_cache().splitlines() if x]
         self.assertEqual(len(csv_contents), 2)
-        self.assertEqual(csv_contents[0], "Name,Entity,Referral")
-        self.assertEqual(csv_contents[1], "ref,Referred Entity,['entry / entity']")
+        self.assertEqual(csv_contents[0], "Entity,Name,Referral")
+        self.assertEqual(csv_contents[1], "Referred Entity,ref,['entry / entity']")
 
         # export with 'has_referral' parameter which has invalid value
         resp = self.client.post(
@@ -1078,8 +1079,8 @@ class ViewTest(AironeViewTest):
         )
 
         csv_contents = [x for x in Job.objects.last().get_cache().splitlines() if x]
-        self.assertEqual(csv_contents[0], "Name,Entity,attr-str")
-        self.assertEqual(csv_contents[1], "srv001,Server,")
+        self.assertEqual(csv_contents[0], "Entity,Name,attr-str")
+        self.assertEqual(csv_contents[1], "Server,srv001,")
 
     @patch(
         "dashboard.tasks.export_search_result.delay",
@@ -1193,17 +1194,105 @@ class ViewTest(AironeViewTest):
 
             content = Job.objects.last().get_cache()
             header = content.splitlines()[0]
-            self.assertEqual(header, 'Name,Entity,"%s,""ATTR"""' % type_name)
+            self.assertEqual(header, 'Entity,Name,"%s,""ATTR"""' % type_name)
 
             data = content.replace(header, "", 1).strip()
             expected_cells = expected if isinstance(expected, list) else [expected]
             self.assertEqual(
                 data,
                 "\n".join(
-                    '"%s,""ENTRY""",%s,%s' % (type_name, test_entity.name, cell)
+                    '%s,"%s,""ENTRY""",%s' % (test_entity.name, type_name, cell)
                     for cell in expected_cells
                 ),
             )
+
+    def create_searchable_entity(self):
+        entity = Entity.objects.create(name="search-entity", created_user=self.admin)
+        for name in ["first attribute", "second attribute"]:
+            EntityAttr.objects.create(
+                name=name,
+                type=AttrType.STRING,
+                created_user=self.admin,
+                parent_entity=entity,
+            )
+
+        return entity
+
+    def get_advanced_search_result(self, entity, params):
+        """Return the hint_attrs payload and the page without that data block.
+
+        The result page hands attribute names over to the browser as JSON data,
+        so they never have to be interpolated into executable markup.
+        """
+        resp = self.client.get(
+            reverse("dashboard:advanced_search_result"),
+            {"entity[]": [entity.id], **params},
+        )
+        self.assertEqual(resp.status_code, 200)
+
+        body = resp.content.decode()
+        match = re.search(
+            r'<script id="advanced-search-hint-attrs" type="application/json">(.*?)</script>',
+            body,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+
+        payload = json.loads(match.group(1))
+        self.assertEqual(payload, resp.context["hint_attrs"])
+
+        return payload, body.replace(match.group(0), "")
+
+    def test_show_advanced_search_results_with_untrusted_attribute_names(self):
+        entity = self.create_searchable_entity()
+        names = [
+            "xss-trailing-backslash\\",
+            '</script><script id="xss-injected">alert(1)</script>',
+            '"><img id="xss-injected" src=x onerror=alert(1)>',
+            "xss-quotes-'\"-[]#.:&",
+            "xss-日本語-\u2028-\u2029-\n-end",
+        ]
+
+        for parameter in ["attr[]", "attrinfo"]:
+            for name in names:
+                with self.subTest(parameter=parameter, name=name):
+                    params = (
+                        {"attr[]": [name]}
+                        if parameter == "attr[]"
+                        else {"attrinfo": json.dumps([{"name": name}])}
+                    )
+                    payload, page = self.get_advanced_search_result(entity, params)
+                    self.assertEqual([x["name"] for x in payload], [name])
+
+                    # the name is data, so it must not reach any executable script
+                    for script in re.findall(r"<script[^>]*>(.*?)</script>", page, re.DOTALL):
+                        self.assertNotIn(name, script)
+                    self.assertNotIn('id="xss-injected"', page)
+
+    def test_show_advanced_search_results_with_multiple_attribute_filters(self):
+        entity = self.create_searchable_entity()
+        hints = [
+            {"name": "second attribute", "keyword": "needle '<&", "exact_match": True},
+            {"name": "first attribute", "keyword": "other", "exact_match": False},
+        ]
+
+        payload, _ = self.get_advanced_search_result(entity, {"attrinfo": json.dumps(hints)})
+        self.assertEqual([x["name"] for x in payload], [x["name"] for x in hints])
+        for actual, expected in zip(payload, hints):
+            self.assertEqual(actual["keyword"], expected["keyword"])
+            self.assertEqual(actual["exact_match"], expected["exact_match"])
+
+        payload, _ = self.get_advanced_search_result(entity, {"attr[]": [x["name"] for x in hints]})
+        self.assertEqual([x["name"] for x in payload], [x["name"] for x in hints])
+
+    @with_airone_settings({"LEGACY_UI_DISABLED": True})
+    def test_show_advanced_search_results_when_legacy_ui_is_disabled(self):
+        entity = self.create_searchable_entity()
+        resp = self.client.get(
+            reverse("dashboard:advanced_search_result"),
+            {"entity[]": [entity.id], "attr[]": ["first attribute"]},
+        )
+        self.assertEqual(resp.status_code, 404)
 
     @patch("entry.tasks.import_entries.delay", Mock(side_effect=entry_tasks.import_entries))
     @patch(
@@ -1603,10 +1692,10 @@ class ViewTest(AironeViewTest):
         # verifying result
         csv_contents = [x for x in Job.objects.last().get_cache().splitlines() if x]
         self.assertEqual(
-            csv_contents[0], "Name,Entity,%s" % ",".join([x["column"] for x in results])
+            csv_contents[0], "Entity,Name,%s" % ",".join([x["column"] for x in results])
         )
         self.assertEqual(
-            csv_contents[1], "test-entry,test-entity,%s" % ",".join([x["csv"] for x in results])
+            csv_contents[1], "test-entity,test-entry,%s" % ",".join([x["csv"] for x in results])
         )
 
         # send request to export data
