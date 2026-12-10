@@ -3,7 +3,6 @@ from typing import Any, cast
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.tokens import default_token_generator
-from django.contrib.sites.shortcuts import get_current_site
 from django.core.mail import EmailMultiAlternatives
 from django.db.models import QuerySet
 from django.template import loader
@@ -14,6 +13,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import filters, generics, status, viewsets
 from rest_framework.authtoken.models import Token
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.generics import get_object_or_404
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -25,6 +25,7 @@ from rest_framework.views import APIView
 from airone.exceptions import ImportDataError
 from airone.exceptions.model import UnexpectedAttributeType
 from airone.lib.acl import ACLType
+from airone.lib.canonical import get_canonical_url_parts
 from airone.lib.configuration_export import ConfigurationExportAPI
 from airone.lib.drf import EnvelopeYAMLParser, IsSuperuser
 from airone.lib.text import normalize_search_text
@@ -565,19 +566,18 @@ class PasswordResetAPI(viewsets.GenericViewSet[Any]):
 
         UserModelClass = get_user_model()
         user_email = getattr(user, UserModelClass.get_email_field_name())
-        use_https = request.is_secure()
+        # Build the reset link from settings-derived parts instead of the
+        # client-controlled Host header (reset-link poisoning, CWE-640).
         token_generator = default_token_generator
-        current_site = get_current_site(request)
-        site_name = current_site.name
-        domain = current_site.domain
+        url_parts = get_canonical_url_parts(request)
         context = {
             "email": user_email,
             "uid": urlsafe_base64_encode(force_bytes(user.pk)),
             "user": user,
-            "domain": domain,
-            "site_name": site_name,
+            "domain": url_parts["domain"],
+            "site_name": url_parts["site_name"],
             "token": token_generator.make_token(user),
-            "protocol": "https" if use_https else "http",
+            "protocol": url_parts["protocol"],
         }
         self._send_mail(
             subject_template_name="registration/password_reset_subject.txt",
@@ -601,7 +601,7 @@ class PasswordResetAPI(viewsets.GenericViewSet[Any]):
                 "is_active": True,
             }
         )
-        if len(active_users) == 1 and active_users[0].has_usable_password():
+        if len(active_users) == 1 and active_users[0].can_reset_password:
             return active_users[0]
         else:
             return None
@@ -658,6 +658,16 @@ class UserAuthAPI(generics.UpdateAPIView[User]):
         )
 
     def patch(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        target: User = self.get_object()
+
+        # Switching the authentication type of another account hands that account
+        # over whenever the caller knows an LDAP password bound to the same
+        # username, so it is limited to the owner or a superuser.
+        if target.id != request.user.id and not request.user.is_superuser:
+            raise PermissionDenied(
+                "You don't have permission to change the authentication type of this user"
+            )
+
         serializer: BaseSerializer[Any] = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         serializer.save()

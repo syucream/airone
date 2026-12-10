@@ -6,6 +6,7 @@ from typing import Any
 import environ
 from configurations import Configuration
 from ddtrace import config, patch_all, tracer  # type: ignore[attr-defined]
+from django.core.exceptions import ImproperlyConfigured
 
 from airone.lib import devmode
 from airone.lib.version import get_version
@@ -16,6 +17,32 @@ env.read_env(os.path.join(environ.Path(__file__) - 2, ".env"))
 # Lite mode: no MySQL, no Elasticsearch, no RabbitMQ. See airone/lib/devmode.py.
 LITE = devmode.is_lite()
 
+#: Signing key used when AIRONE_SECRET_KEY is unset. It is published in this
+#: repository, so it is only suitable for development, tests and lite mode.
+DEFAULT_SECRET_KEY = "(ch@ngeMe)"
+
+#: SECRET_KEY values that ship with the repository, the documentation or the
+#: Helm chart. Anyone can read them, so signing with one is equivalent to
+#: signing with no key at all and they must never reach production.
+INSECURE_SECRET_KEYS = frozenset({DEFAULT_SECRET_KEY, "changeme"})
+
+
+def ensure_secure_secret_key(secret_key: str | None) -> None:
+    """Reject a missing or published SECRET_KEY.
+
+    Everything Django signs (password-reset tokens and signed cookies among
+    them) is only as secret as this key, so production must not start without a
+    value an attacker cannot guess. The caller decides whether it is a
+    production process; this function only judges the value itself.
+    """
+    if secret_key is None or secret_key.strip() in {"", *INSECURE_SECRET_KEYS}:
+        raise ImproperlyConfigured(
+            "AIRONE_SECRET_KEY is unset or set to a published default. "
+            "Set it to a unique secret value (for example with "
+            "django.core.management.utils.get_random_secret_key) before "
+            "running the Prd configuration."
+        )
+
 
 class Common(Configuration):  # type: ignore[misc]
     # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
@@ -25,7 +52,9 @@ class Common(Configuration):  # type: ignore[misc]
     # See https://docs.djangoproject.com/en/1.11/howto/deployment/checklist/
 
     # SECURITY WARNING: keep the secret key used in production secret!
-    SECRET_KEY = env.str("AIRONE_SECRET_KEY", "(ch@ngeMe)")
+    # The Prd configuration refuses to start with the fallback below; see
+    # ensure_secure_secret_key().
+    SECRET_KEY = env.str("AIRONE_SECRET_KEY", DEFAULT_SECRET_KEY)
 
     # Celery settings
     #
@@ -49,7 +78,12 @@ class Common(Configuration):  # type: ignore[misc]
     CELERY_TASK_SERIALIZER = "json"
     CELERY_BROKER_HEARTBEAT = 10
 
-    ALLOWED_HOSTS = ["*"]
+    # Host header validation. Production must set AIRONE_ALLOWED_HOSTS to the
+    # real service hostnames (comma separated); "*" disables Django's Host
+    # header validation entirely. The first concrete hostname also drives the
+    # domain of externally-visible links (see airone.lib.canonical); without
+    # one, password reset emails are only sent for requests to localhost.
+    ALLOWED_HOSTS = env.list("AIRONE_ALLOWED_HOSTS", default=["*"])
 
     # https://github.com/adamchainz/django-cors-headers
     # No origins are allowed by default; set AIRONE_CORS_ALLOWED_ORIGINS to a
@@ -148,7 +182,10 @@ class Common(Configuration):  # type: ignore[misc]
     TEMPLATES = [
         {
             "BACKEND": "django.template.backends.django.DjangoTemplates",
-            "DIRS": [PROJECT_PATH + "/../templates/", PROJECT_PATH + "/../custom_view/templates/"],
+            "DIRS": [
+                PROJECT_PATH + "/../custom_view/templates/",
+                PROJECT_PATH + "/../templates/",
+            ],
             "APP_DIRS": True,
             "OPTIONS": {
                 "context_processors": [
@@ -374,6 +411,7 @@ class Common(Configuration):  # type: ignore[misc]
     # flags to enable/disable AirOne core features
     AIRONE_FLAGS: dict[str, bool] = {
         "WEBHOOK": env.bool("AIRONE_FLAGS_WEBHOOK", True),
+        "HELP_ICON": env.bool("AIRONE_HELP_ICON", False),
     }
 
     AIRONE["VERSION"] = get_version(BASE_DIR)
