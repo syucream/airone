@@ -65,7 +65,7 @@ class CsvExportTest(SimpleTestCase):
                         else {"attrinfo": [{"name": name} for name in attr_names]},
                         False,
                     )
-                    prefix = ["vm7264", "VM"] if exporter is _csv_export else ["vm7264"]
+                    prefix = ["VM", "vm7264"] if exporter is _csv_export else ["vm7264"]
                     self.assertEqual(
                         list(csv.reader(io.StringIO(output.getvalue())))[1:],
                         [prefix + [item, "same"] for item in expected],
@@ -88,7 +88,7 @@ class CsvExportTest(SimpleTestCase):
         )
         self.assertEqual(
             list(csv.reader(io.StringIO(output.getvalue()))),
-            [["Name", "Entity", "ips"], ["vm7264", "VM", "ip1\nip2"]],
+            [["Entity", "Name", "ips"], ["VM", "vm7264", "ip1\nip2"]],
         )
 
     def test_multiple_arrays_repeat_other_values_for_all_combinations(self):
@@ -113,7 +113,7 @@ class CsvExportTest(SimpleTestCase):
                     else {"attrinfo": [{"name": name} for name in attr_names]},
                     False,
                 )
-                prefix = ["vm7264", "VM"] if exporter is _csv_export else ["vm7264"]
+                prefix = ["VM", "vm7264"] if exporter is _csv_export else ["vm7264"]
                 self.assertEqual(
                     list(csv.reader(io.StringIO(output.getvalue())))[1:],
                     [

@@ -49,17 +49,36 @@ def _csv_export(
     attr_names: list[str],
     has_referral: bool,
     *,
+    column_order: list[str] | None = None,
     split_array_values: bool = True,
 ) -> io.StringIO | None:
     output = io.StringIO(newline="")
     # Keep LF row terminators consistent with multiline text values.
     writer = csv.writer(output, lineterminator="\n")
 
-    # write first line of CSV
+    # Entity is always the first column. The saved UI order applies to Name
+    # and attributes; Referral remains the trailing fixed column.
+    column_keys = ["__entity__", "__entry_name__", *attr_names]
     if has_referral is not False:
-        writer.writerow(["Name", "Entity", *attr_names, "Referral"])
-    else:
-        writer.writerow(["Name", "Entity", *attr_names])
+        column_keys.append("__referral__")
+    requested_order = column_order
+    if requested_order:
+        ordered_keys = list(
+            dict.fromkeys(
+                key for key in requested_order if key != "__entity__" and key in column_keys
+            )
+        )
+        ordered_keys.extend(
+            key for key in column_keys if key not in ordered_keys and key != "__entity__"
+        )
+        column_keys = ["__entity__", *ordered_keys]
+    header_by_key = {
+        "__entry_name__": "Name",
+        "__entity__": "Entity",
+        "__referral__": "Referral",
+        **{name: name for name in attr_names},
+    }
+    writer.writerow([header_by_key[key] for key in column_keys])
 
     records = iter_csv_records(values, attr_names) if split_array_values else iter(values)
     for index, entry_info in enumerate(records):
@@ -155,7 +174,14 @@ def _csv_export(
                 )
             )
 
-        writer.writerow(line_data)
+        value_by_key = {
+            "__entry_name__": line_data[0],
+            "__entity__": line_data[1],
+            **{attr_name: line_data[index + 2] for index, attr_name in enumerate(attr_names)},
+        }
+        if has_referral is not False:
+            value_by_key["__referral__"] = line_data[-1]
+        writer.writerow([value_by_key[key] for key in column_keys])
 
     return output
 
@@ -262,7 +288,13 @@ def export_search_result(self: object, job: Job) -> None:
         case "yaml":
             io_stream = _yaml_export(job, resp.ret_values, attr_names, has_referral)
         case "csv":
-            io_stream = _csv_export(job, resp.ret_values, attr_names, has_referral)
+            io_stream = _csv_export(
+                job,
+                resp.ret_values,
+                attr_names,
+                has_referral,
+                column_order=params.column_order,
+            )
 
     if io_stream:
         job.set_cache(io_stream.getvalue())
