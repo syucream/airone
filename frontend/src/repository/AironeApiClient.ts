@@ -27,6 +27,8 @@ import {
   EntryAlias,
   EntryApi,
   EntryBase,
+  BulkRollbackCheck,
+  BulkRollbackRequest,
   EntryBulkUpdateToJSON,
   EntryCopy,
   EntryHint,
@@ -185,6 +187,7 @@ class AironeApiClient {
     password: string,
     email?: string,
     isSuperuser?: boolean,
+    isReadonly?: boolean,
   ): Promise<UserCreate> {
     return await this.user.userApiV2Create(
       {
@@ -193,6 +196,7 @@ class AironeApiClient {
           email: email,
           password: password,
           isSuperuser: isSuperuser,
+          isReadonly: isReadonly,
         },
       },
       {
@@ -366,6 +370,7 @@ class AironeApiClient {
     webhooks: Array<WebhookCreateUpdate>,
     isolationRules: Array<IsolationParentCreateUpdate> = [],
     deleteChainExcludeEntities: Array<number> = [],
+    bulkOperationsReadonly?: boolean,
   ): Promise<void> {
     await this.entity.entityApiV2Update(
       {
@@ -380,6 +385,7 @@ class AironeApiClient {
           webhooks: webhooks,
           isolationRules: isolationRules,
           deleteChainExcludeEntities: deleteChainExcludeEntities,
+          bulkOperationsReadonly: bulkOperationsReadonly,
         },
       },
       {
@@ -655,6 +661,29 @@ class AironeApiClient {
       body: JSON.stringify({ ...body, entry_ids: entryIds }),
     });
     if (!response.ok) throw new Error(`Bulk update failed: ${response.status}`);
+  }
+
+  async getBulkRollbackCheck(jobId: number): Promise<BulkRollbackCheck> {
+    return await this.entry.entryApiV2BulkRollbackCheckRetrieve({ jobId });
+  }
+
+  // skipUpdated is omitted from the request body when undefined, so the server default applies.
+  async rollbackBulkUpdate(
+    jobId: number,
+    skipUpdated?: boolean,
+  ): Promise<number> {
+    const bulkRollbackRequest: BulkRollbackRequest | undefined =
+      skipUpdated === undefined ? undefined : { skipUpdated };
+    const result = await this.entry.entryApiV2BulkRollbackCreate(
+      { jobId, bulkRollbackRequest },
+      {
+        headers: {
+          "Content-Type": "application/json;charset=utf-8",
+          "X-CSRFToken": getCsrfToken(),
+        },
+      },
+    );
+    return result.jobId;
   }
 
   async restoreEntry(id: number): Promise<void> {
@@ -1221,6 +1250,8 @@ class AironeApiClient {
     referralName?: string,
     referralIncludeModelIds: number[] = [],
     referralExcludeModelIds: number[] = [],
+    splitArrayValues?: boolean,
+    columnOrder?: string[],
   ): Promise<void> {
     await this.entry.entryApiV2AdvancedSearchResultExportCreate(
       {
@@ -1231,6 +1262,8 @@ class AironeApiClient {
           hasReferral: hasReferral,
           isAllEntities: isAllEntities,
           exportStyle: format,
+          splitArrayValues,
+          columnOrder,
           hintEntry: hintEntry,
           referralName: referralName,
           ...(referralIncludeModelIds.length > 0
