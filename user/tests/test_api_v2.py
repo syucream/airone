@@ -1,5 +1,6 @@
 import json
 from datetime import timedelta
+from typing import Any
 from unittest import mock
 from unittest.mock import Mock, patch
 
@@ -1374,6 +1375,44 @@ class RecentActivityAPITest(ViewTest):
         self.assertLessEqual(sum(1 for a in activities if a["action_type"] == "create"), limit)
         self.assertLessEqual(sum(1 for a in activities if a["action_type"] == "update"), limit)
         self.assertLessEqual(sum(1 for a in activities if a["action_type"] == "delete"), limit)
+
+    def test_get_activity_with_choice_and_named_boolean_attrs(self):
+        # Updates of these attribute types used to make the activity API fail
+        # with UnexpectedAttributeType (found by schema-driven fuzzing).
+        user = self.guest_login()
+        model = self.create_entity(
+            user,
+            "TestModel",
+            attrs=[
+                {"name": "color", "type": AttrType.SELECT},
+                {"name": "tags", "type": AttrType.MULTI_SELECT},
+                {"name": "flag", "type": AttrType.NAMED_OBJECT_BOOLEAN},
+            ],
+        )
+        choices = [{"value": "r", "label": "Red"}, {"value": "b", "label": "Blue"}]
+        model.attrs.filter(name__in=["color", "tags"]).update(choices=choices)
+        item = self.add_entry(user, "item", model)
+
+        item.attrs.get(schema__name="color").add_value(user, "r")
+        item.attrs.get(schema__name="tags").add_value(user, ["b", "r"])
+        item.attrs.get(schema__name="flag").add_value(
+            user, {"name": "n", "id": item.id, "boolean": True}
+        )
+
+        resp = self.client.get("/user/api/v2/%s/activity" % user.id)
+        self.assertEqual(resp.status_code, 200)
+        # Activities are newest first; keep the latest update of each attribute.
+        values: dict[str, Any] = {}
+        for a in resp.json():
+            if a["action_type"] == "update":
+                attr = a["target"]["attr"]
+                values.setdefault(attr["attribute_name"], attr["curr_value"]["value"])
+        self.assertEqual(values["color"], {"value": "r", "label": "Red"})
+        self.assertEqual(
+            values["tags"], [{"value": "b", "label": "Blue"}, {"value": "r", "label": "Red"}]
+        )
+        self.assertEqual(values["flag"]["name"], "n")
+        self.assertEqual(values["flag"]["object"]["id"], item.id)
 
     def test_get_activity_within_minutes(self):
         """

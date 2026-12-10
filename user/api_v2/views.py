@@ -78,7 +78,7 @@ def _get_attr_value(
                 if attr_val.referral_id is not None and attr_val.referral is not None
                 else None
             )
-        case AttrType.NAMED_OBJECT:
+        case AttrType.NAMED_OBJECT | AttrType.NAMED_OBJECT_BOOLEAN:
             obj = (
                 _entry_ref(attr_val.referral.entry)
                 if attr_val.referral_id is not None and attr_val.referral is not None
@@ -97,6 +97,14 @@ def _get_attr_value(
                 if attr_val.role_id and attr_val.role is not None
                 else None
             )
+        case AttrType.SELECT:
+            return attr_val._resolve_choice(attr_val.value or "")
+        case AttrType.MULTI_SELECT:
+            return [
+                choice
+                for choice in (attr_val._resolve_choice(x.value) for x in attr_val.data_array.all())
+                if choice
+            ]
         case AttrType.ARRAY_STRING:
             return [x.value for x in attr_val.data_array.all()]
         case AttrType.ARRAY_NUMBER:
