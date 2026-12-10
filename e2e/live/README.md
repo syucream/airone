@@ -40,3 +40,18 @@ restart it after changing anything under `*/tasks.py`, or it will keep running
 the version it was started with.
 
 The report and its screenshots are written to `e2e/test-results/report/`.
+
+## Recording a run for a pull request
+
+Set `E2E_RECORD=1` to keep a video and a trace of every test, including the
+ones that pass. Both Playwright configurations (this one and `e2e/`) honour it.
+
+```sh
+E2E_RECORD=1 npx playwright test --config=e2e/live/playwright.config.ts entry-import-preview
+```
+
+Each test's `video.webm` and `trace.zip` are written under
+`test-results/artifacts/` next to the configuration's report. Limit the run to
+the specs that exercise the change, and attach the video to the pull request
+when the behaviour is easier to judge by watching it than by reading the diff.
+Open a trace with `npx playwright show-trace <trace.zip>`.

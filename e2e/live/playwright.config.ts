@@ -2,6 +2,10 @@ import path from "node:path";
 
 import { defineConfig, devices } from "@playwright/test";
 
+// E2E_RECORD=1 keeps a video and a trace of every test, not only failed ones,
+// so a passing run can be attached to a pull request as evidence.
+const record = process.env.E2E_RECORD === "1";
+
 /**
  * Configuration for the live suite: it drives a real Django server backed by a
  * real database, unlike the sibling suite in e2e/, which runs against the mock
@@ -31,9 +35,11 @@ export default defineConfig({
   outputDir: path.join(testResultsDir, "artifacts"),
   use: {
     baseURL: process.env.E2E_BASE_URL ?? "http://127.0.0.1:8000",
-    trace: "retain-on-failure",
+    trace: record ? "on" : "retain-on-failure",
     screenshot: "only-on-failure",
-    video: "retain-on-failure",
+    video: record
+      ? { mode: "on", size: { width: 1280, height: 720 } }
+      : "retain-on-failure",
   },
   projects: [
     {
