@@ -50,6 +50,7 @@ jobs:
           uv run python tools/mypy_ratchet.py --base-ref "${MYPY_BASE_REF}"
           uv run ruff check --output-format=github .
           uv run ruff format --check .
+          uv run lint-imports
       - name: Check OpenAPI schema generation
         run: |
           # Use the same configuration as npm run generate:client

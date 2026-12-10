@@ -179,12 +179,50 @@ dev = [
     # lxml 5.2+). Used only in tests; remove if requests-html is removed.
     "lxml-html-clean>=0.4.0",
     "hypothesis>=6.100",
+    "import-linter>=2.1",
 ]
 plugins = [
     "pagoda-hello-world-plugin",
     "pagoda-cross-entity-sample-plugin",
     "pagoda-echo-plugin",
 ]
+
+[tool.importlinter]
+# Architecture rules checked by `lint-imports`. They guard the boundaries
+# that code review tends to miss, especially in large generated changes.
+root_packages = [
+    "acl", "airone", "api_v1", "api_v2", "category", "dashboard", "entity",
+    "entry", "group", "job", "role", "trigger", "user", "webhook",
+]
+
+[[tool.importlinter.contracts]]
+name = "Domain models do not depend on the API or view layers"
+type = "forbidden"
+source_modules = [
+    "acl.models", "category.models", "entity.models", "entry.models", "group.models",
+    "job.models", "role.models", "trigger.models", "user.models", "webhook.models",
+]
+forbidden_modules = ["api_v1", "api_v2", "*.api_v1", "*.api_v2", "*.views"]
+ignore_imports = [
+    # Known debt: trigger actions reuse the entry update serializer to apply
+    # their values. Do not add new entries here; move the logic instead.
+    "trigger.models -> entry.api_v2.serializers",
+]
+
+[[tool.importlinter.contracts]]
+name = "airone.lib does not depend on app views or APIs"
+type = "forbidden"
+source_modules = ["airone.lib"]
+forbidden_modules = ["api_v1", "api_v2", "*.api_v1", "*.api_v2", "*.views"]
+ignore_imports = [
+    # Known debt: configuration export reuses the job serializer for its response.
+    "airone.lib.configuration_export -> job.api_v2.serializers",
+]
+
+[[tool.importlinter.contracts]]
+name = "API v1 and v2 do not import each other"
+type = "independence"
+modules = ["api_v1", "api_v2"]
 
 [tool.complexipy]
 paths = ["."]
