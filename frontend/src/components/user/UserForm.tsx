@@ -41,7 +41,6 @@ import { FlexBox } from "components/common/FlexBox";
 import { useTranslation } from "hooks/useTranslation";
 import { translate } from "i18n/config";
 import { groupPath, rolePath, userPath } from "routes/Routes";
-import { getGroupDisplayName } from "services/GroupUtil";
 import { ServerContext } from "services/ServerContext";
 import { User } from "services/ServerContext";
 
@@ -358,12 +357,11 @@ const ElemGroups: FC<ReadonlyProps> = ({ user }) => {
             {user.groups.map((group) => (
               <Chip
                 key={group.id}
-                title={group.name}
                 label={
                   group.isDirect
-                    ? getGroupDisplayName(group)
+                    ? group.name
                     : t("user.form.inheritedGroupLabel", {
-                        name: getGroupDisplayName(group),
+                        name: group.name,
                       })
                 }
                 size="small"
@@ -440,7 +438,7 @@ const ElemCoUsers: FC<ReadonlyProps> = ({ user }) => {
   return (
     <StyledTableRow>
       <TableCell sx={{ width: "400px", wordBreak: "break-word" }}>
-        {t("user.form.createdReadOnlyUsers")}
+        {t("user.form.createdChildUsers")}
       </TableCell>
       <TableCell sx={{ width: "750px", p: "0px", wordBreak: "break-word" }}>
         {
@@ -512,6 +510,31 @@ const ElemIsSuperuser: FC<Props> = ({ control }) => {
               checked={field.value}
               onChange={(e) => field.onChange(e.target.checked)}
               disabled={!(loginUser?.isSuperuser ?? false)}
+            />
+          )}
+        />
+      </TableCell>
+    </StyledTableRow>
+  );
+};
+
+const ElemIsReadonly: FC<Props> = ({ control }) => {
+  const { t } = useTranslation();
+
+  return (
+    <StyledTableRow>
+      <TableCell sx={{ width: "400px", wordBreak: "break-word" }}>
+        {t("user.form.isReadonly")}
+      </TableCell>
+      <TableCell sx={{ width: "750px", p: "0px", wordBreak: "break-word" }}>
+        <Controller
+          name="isReadonly"
+          control={control}
+          defaultValue={false}
+          render={({ field }) => (
+            <Checkbox
+              checked={field.value}
+              onChange={(e) => field.onChange(e.target.checked)}
             />
           )}
         />
@@ -598,6 +621,7 @@ export const UserForm: FC<UserFormProps> = ({
             )}
 
             {isCreateMode && <ElemUserPassword control={control} />}
+            {isCreateMode && <ElemIsReadonly control={control} />}
 
             {/* Hide other user's token information */}
             {!isCreateMode && (isMyself || isCoUser) && user != null && (

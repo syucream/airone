@@ -1,7 +1,10 @@
+import csv
+import io
 import json
 from datetime import timedelta
 from unittest.mock import Mock, patch
 
+from django.core.files.storage import default_storage
 from django.utils import timezone
 
 from airone.lib.test import AironeViewTest
@@ -9,6 +12,7 @@ from entity.models import Entity
 from entry import tasks
 from entry.models import Entry
 from job.models import Job, JobOperation, JobStatus
+from role.models import Role
 
 # constants using this tests
 _TEST_MAX_LIST_VIEW = 2
@@ -20,6 +24,141 @@ class ViewTest(AironeViewTest):
 
     def tearDown(self):
         super(ViewTest, self).tearDown()
+
+    def test_export_search_results_as_downloadable_job(self):
+        user = self.guest_login()
+        entity = Entity.objects.create(name="entity", created_user=user)
+        entry = Entry.objects.create(name="entry", created_user=user, schema=entity)
+        message = "Failure in entity 日本語\n" + "full traceback\n" * 100
+        matched = Job.new_create(
+            user, entry, message, params={"entry_name": entry.name, "attrs": []}
+        )
+        matched.update(JobStatus.ERROR)
+        Job.new_create(user, entry, "success", params={"entry_name": entry.name, "attrs": []})
+        from user.models import User
+
+        other = User.objects.create(username="other", password="passwd")
+        other_job = Job.new_create(
+            other, entry, message, params={"entry_name": entry.name, "attrs": []}
+        )
+        other_job.update(JobStatus.ERROR)
+        query = {"status": str(JobStatus.ERROR), "text": "ENTITY", "all_users": "true"}
+        with patch.object(Job, "run") as enqueue:
+            response = self.client.post("/job/api/v2/jobs", query_params=query)
+        self.assertEqual(response.status_code, 202)
+        enqueue.assert_called_once_with()
+        export = Job.objects.get(id=response.json()["id"])
+        self.assertEqual(export.operation, JobOperation.EXPORT_JOB_HISTORY)
+        self.assertEqual(export.status, JobStatus.PREPARING)
+        self.assertEqual(export.text, f"job_history_{export.id}.csv")
+        download_url = f"/job/api/v2/{export.id}/download"
+        self.assertEqual(self.client.get(download_url).status_code, 400)
+        export.run(will_delay=False)
+        export.refresh_from_db()
+        self.assertEqual(export.status, JobStatus.DONE)
+        with default_storage.open(export.text, "rb") as file:
+            rows = list(csv.DictReader(io.StringIO(file.read().decode("utf-8-sig"))))
+        self.assertEqual([row["job_id"] for row in rows], [str(matched.id)])
+        self.assertEqual(rows[0]["message"], message)
+        self.assertEqual(rows[0]["target_entity"], entity.name)
+        self.assertEqual(rows[0]["target_entry"], entry.name)
+        download = self.client.get(download_url)
+        self.assertEqual(download.status_code, 200)
+        self.assertIn(export.text, download["Content-Disposition"])
+        self.assertEqual(
+            list(csv.DictReader(io.StringIO(download.content.decode("utf-8"))))[0]["message"],
+            message,
+        )
+        self.assertEqual(
+            list(
+                csv.DictReader(
+                    io.StringIO(
+                        self.client.get(download_url, {"encode": "shift_jis"}).content.decode(
+                            "shift_jis"
+                        )
+                    )
+                )
+            )[0]["message"],
+            message,
+        )
+
+        self.admin_login()
+        self.assertEqual(self.client.get(download_url).status_code, 403)
+        with patch.object(Job, "run"):
+            response = self.client.post("/job/api/v2/jobs", query_params=query)
+        admin_export = Job.objects.get(id=response.json()["id"])
+        admin_export.run(will_delay=False)
+        with default_storage.open(admin_export.text, "rb") as file:
+            rows = list(csv.DictReader(io.StringIO(file.read().decode("utf-8-sig"))))
+        self.assertEqual({row["job_id"] for row in rows}, {str(matched.id), str(other_job.id)})
+
+    def test_export_rejects_invalid_search_without_creating_job(self):
+        self.guest_login()
+        before = Job.objects.count()
+        response = self.client.post("/job/api/v2/jobs", query_params={"created_after": "invalid"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Job.objects.count(), before)
+
+    def test_legacy_history_export_does_not_break_role_job_list(self):
+        user = self.guest_login()
+        role = Role.objects.create(name="role")
+        role_job = Job.new_role_change(user, role.pk, JobOperation.EDIT_ROLE, {}, text="edit")
+        legacy = Job.objects.create(
+            user=user,
+            operation=36,
+            status=JobStatus.DONE,
+            text="temporary",
+            params=json.dumps({"filters": {"status": "3"}}),
+        )
+        legacy.text = f"job_history_{legacy.id}.csv"
+        legacy.save(update_fields=["text"])
+
+        response = self.client.get("/job/api/v2/jobs")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 2)
+        self.assertEqual(
+            response.json()["results"][0]["operation"], JobOperation.EXPORT_JOB_HISTORY
+        )
+        self.assertIsNone(response.json()["results"][0]["target"])
+        self.assertEqual(legacy.operation, JobOperation.EDIT_ROLE)
+        self.assertEqual(role_job.operation, JobOperation.EDIT_ROLE)
+        filtered = self.client.get(
+            "/job/api/v2/jobs", {"operation": JobOperation.EXPORT_JOB_HISTORY}
+        )
+        self.assertEqual([row["id"] for row in filtered.json()["results"]], [legacy.id])
+        with patch(
+            "job.api_v2.views.default_storage.open",
+            return_value=io.BytesIO(b"job_id,message\n1,error\n"),
+        ):
+            download = self.client.get(f"/job/api/v2/{legacy.id}/download")
+        self.assertEqual(download.status_code, 200)
+        self.assertIn(b"job_id,message", download.content)
+        self.assertEqual(self.client.get(f"/job/api/v2/{role_job.id}/download").status_code, 400)
+
+    def test_targetless_downloadable_custom_job_is_visible_only_to_owner(self):
+        user = self.guest_login()
+        operation = 99001
+        job = Job.objects.create(
+            user=user, operation=operation, status=JobStatus.DONE, text="result.csv"
+        )
+        unrelated = Job.objects.create(
+            user=user, operation=99002, status=JobStatus.DONE, text="unrelated"
+        )
+        with patch.object(
+            Job, "DOWNLOADABLE_OPERATIONS", [*Job.DOWNLOADABLE_OPERATIONS, operation]
+        ):
+            response = self.client.get("/job/api/v2/jobs")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(job.id, [row["id"] for row in response.json()["results"]])
+            self.assertNotIn(unrelated.id, [row["id"] for row in response.json()["results"]])
+            filtered = self.client.get(
+                "/job/api/v2/jobs", {"operation": operation, "job_id": job.id, "limit": 1}
+            )
+            self.assertEqual(filtered.json()["count"], 1)
+            self.assertEqual([row["id"] for row in filtered.json()["results"]], [job.id])
+            self.admin_login()
+            response = self.client.get("/job/api/v2/jobs")
+            self.assertNotIn(job.id, [row["id"] for row in response.json()["results"]])
 
     def test_get_jobs(self):
         user = self.guest_login()
@@ -277,6 +416,42 @@ class ViewTest(AironeViewTest):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["count"], 1)
         self.assertEqual(resp.json()["results"][0]["operation"], JobOperation.IMPORT_ROLE_V2)
+
+    def test_get_jobs_includes_role_changes_without_acl_target(self):
+        user = self.guest_login()
+        role = Role.objects.create(name="role")
+        jobs = []
+        for operation, status in (
+            (JobOperation.EDIT_ROLE, JobStatus.PREPARING),
+            (JobOperation.DELETE_ROLE, JobStatus.DONE),
+            (JobOperation.RESTORE_ROLE, JobStatus.ERROR),
+        ):
+            job = Job.new_role_change(user, role.pk, operation, {}, text="Role change")
+            job.update(status)
+            jobs.append(job)
+
+        response = self.client.get("/job/api/v2/jobs")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], len(jobs))
+        self.assertEqual(
+            [row["id"] for row in response.json()["results"]],
+            [job.pk for job in reversed(jobs)],
+        )
+        for row in response.json()["results"]:
+            self.assertEqual(row["target"]["id"], role.pk)
+            self.assertEqual(row["target"]["name"], role.name)
+
+        # Deleting a role must not hide the audit trail of its changes.
+        role.is_active = False
+        role.save()
+        response = self.client.get("/job/api/v2/jobs", {"operation": JobOperation.DELETE_ROLE})
+        self.assertEqual([row["id"] for row in response.json()["results"]], [jobs[1].pk])
+
+        # Role jobs retain the same user scoping as other jobs.
+        self.admin_login()
+        self.assertEqual(self.client.get("/job/api/v2/jobs").json()["count"], 0)
+        response = self.client.get("/job/api/v2/jobs", {"all_users": "true"})
+        self.assertEqual(response.json()["count"], len(jobs))
 
     def test_get_jobs_deleted_target(self):
         user = self.guest_login()

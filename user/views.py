@@ -5,11 +5,12 @@ from typing import Any, cast
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.forms import PasswordResetForm
 from django.core.exceptions import ObjectDoesNotExist
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.http.response import JsonResponse
 from django.urls import reverse_lazy
 
 from airone.auth.ldap import LDAPBackend
+from airone.lib.canonical import get_canonical_url_parts
 from airone.lib.http import HttpResponseSeeOther, check_superuser, http_get, http_post, render
 from user.forms import UsernameBasedPasswordResetForm
 
@@ -114,6 +115,13 @@ def do_edit(request: HttpRequest, user_id: int, recv_data: dict[str, Any]) -> Ht
         target_user = User.objects.get(id=user_id, is_active=True)
     except ObjectDoesNotExist:
         return HttpResponse("Target user is not found", status=404)
+
+    # Only the account owner or a superuser may touch this account. The
+    # token_lifetime handling below used to run before the is_superuser gate,
+    # which let anyone change another user's token policy (0 means never
+    # expires).
+    if not (access_user.is_superuser or access_user.id == target_user.id):
+        return HttpResponse("You don't have permission to access this object", status=400)
 
     # The case token_lifetime prameter is specified to update
     if "token_lifetime" in recv_data:
@@ -325,7 +333,24 @@ class PasswordReset(auth_views.PasswordResetView):
                 status=400,
             )
 
-        return super(PasswordReset, self).form_valid(form)
+        # Build the reset link from settings-derived parts instead of the
+        # client-controlled Host header (reset-link poisoning, CWE-640).
+        url_parts = get_canonical_url_parts(self.request)
+        extra_email_context: dict[str, str] | None = (
+            dict(self.extra_email_context) if self.extra_email_context is not None else None
+        )
+        form.save(
+            domain_override=url_parts["domain"],
+            use_https=url_parts["protocol"] == "https",
+            token_generator=self.token_generator,
+            from_email=self.from_email,
+            email_template_name=self.email_template_name,
+            subject_template_name=self.subject_template_name,
+            request=self.request,
+            html_email_template_name=self.html_email_template_name,
+            extra_email_context=extra_email_context,
+        )
+        return HttpResponseRedirect(self.get_success_url())
 
 
 class PasswordResetDone(auth_views.PasswordResetDoneView):
@@ -335,6 +360,19 @@ class PasswordResetDone(auth_views.PasswordResetDoneView):
 class PasswordResetConfirm(auth_views.PasswordResetConfirmView):
     success_url = reverse_lazy("user:password_reset_complete")
     template_name = "password_reset_confirm.html"
+
+    def get_user(self, uidb64: str) -> User | None:
+        user = super().get_user(uidb64)
+        if user is None:
+            return None
+
+        # The token alone is not enough: an inactive account or one without a
+        # local password must not be resettable here, regardless of how
+        # SECRET_KEY is configured.
+        if not user.can_reset_password:
+            return None
+
+        return user
 
 
 class PasswordResetComplete(auth_views.PasswordResetCompleteView):

@@ -48,6 +48,7 @@ import {
   networkPath,
   restoreEntryPath,
   rolePath,
+  roleHistoryPath,
   rolesPath,
   showEntryHistoryPath,
   topPath,
@@ -156,6 +157,10 @@ const JobListPage = lazy(() =>
 const LoginPage = lazy(() =>
   import("pages/LoginPage").then((m) => ({ default: m.LoginPage })),
 );
+const RoleHistoryPage = lazy(() =>
+  import("pages/RoleHistoryPage").then((m) => ({ default: m.RoleHistoryPage })),
+);
+
 const RoleEditPage = lazy(() =>
   import("pages/RoleEditPage").then((m) => ({ default: m.RoleEditPage })),
 );
@@ -185,6 +190,7 @@ const ErrorBridge: FC = () => {
 };
 
 interface Props {
+  headerAddon?: ReactNode;
   customRoutes?: {
     path: string;
     element: ReactNode;
@@ -197,6 +203,7 @@ interface Props {
 }
 
 export const AppRouter: FC<Props> = ({
+  headerAddon,
   customRoutes,
   customIframeRoutes,
   pluginMap = new Map(),
@@ -238,7 +245,7 @@ export const AppRouter: FC<Props> = ({
           path="/"
           element={
             <>
-              <Header />
+              <Header headerAddon={headerAddon} />
               {/* page chunks resolved by the routes below are shown here */}
               <Suspense fallback={<Loading />}>
                 <Outlet />
@@ -330,6 +337,10 @@ export const AppRouter: FC<Props> = ({
           <Route path={newUserPath()} element={<UserEditPage />} />
           <Route path={userPath(":userId")} element={<UserEditPage />} />
           <Route path={usersPath()} element={<UserListPage />} />
+          <Route
+            path={roleHistoryPath(":roleId")}
+            element={<RoleHistoryPage />}
+          />
           <Route path={newRolePath()} element={<RoleEditPage />} />
           <Route path={rolePath(":roleId")} element={<RoleEditPage />} />
           <Route path={rolesPath()} element={<RoleListPage />} />

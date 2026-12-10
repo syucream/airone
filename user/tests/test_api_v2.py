@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 
 import yaml
 from django.contrib.auth.tokens import default_token_generator
+from django.core import mail
+from django.test import override_settings
 from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
@@ -12,7 +14,7 @@ from rest_framework import status
 from rest_framework.authtoken.models import Token
 
 from airone.lib.acl import ACLType
-from airone.lib.test import AironeViewTest, load_export_payload, with_airone_settings
+from airone.lib.test import AironeViewTest, DisableStderr, load_export_payload, with_airone_settings
 from airone.lib.types import (
     AttrType,
 )
@@ -349,6 +351,7 @@ class ViewTest(AironeViewTest):
             "email": "newuser@example.com",
             "password": "secret-pass",
             "is_superuser": False,
+            "is_readonly": True,
         }
         resp = self.client.post(
             "/user/api/v2/",
@@ -615,6 +618,23 @@ class ViewTest(AironeViewTest):
 
         mock_email.assert_called_once()
 
+    @mock.patch("user.api_v2.views.EmailMultiAlternatives")
+    def test_password_reset_does_not_email_ineligible_users(self, mock_email):
+        users = [
+            User.objects.create(username="empty-password", email="empty@example.com"),
+            self._create_user("ldap-user", authenticate_type=User.AuthenticateType.AUTH_TYPE_LDAP),
+        ]
+        for user in users:
+            with self.subTest(username=user.username):
+                resp = self.client.post(
+                    "/user/api/v2/password_reset",
+                    json.dumps({"username": user.username}),
+                    "application/json",
+                )
+                self.assertEqual(resp.status_code, 400)
+
+        mock_email.assert_not_called()
+
     def test_password_reset_with_unknown_user(self):
         params = {
             "username": "unknown",
@@ -623,6 +643,63 @@ class ViewTest(AironeViewTest):
             "/user/api/v2/password_reset", json.dumps(params), "application/json"
         )
         self.assertEqual(resp.status_code, 400)
+
+    def test_password_reset_link_ignores_host_header(self):
+        """
+        Regression test for reset-link poisoning via the Host header (CWE-640).
+        The emailed reset link must be built from the hostname derived from
+        ALLOWED_HOSTS, not from the client-controlled Host header.
+        """
+        user = self._create_user("user")
+        params = {
+            "username": user.username,
+        }
+        # mail.outbox is not cleared between tests in the same run
+        mail.outbox = []
+        with override_settings(
+            ALLOWED_HOSTS=["pagoda.example.com", "attacker.example"], SESSION_COOKIE_SECURE=True
+        ):
+            resp = self.client.post(
+                "/user/api/v2/password_reset",
+                json.dumps(params),
+                "application/json",
+                HTTP_HOST="attacker.example",
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        body = mail.outbox[0].body
+        self.assertIn("https://pagoda.example.com", body)
+        self.assertNotIn("attacker.example", body)
+
+    def test_password_reset_fails_fast_without_concrete_allowed_host(self):
+        """
+        When ALLOWED_HOSTS has no concrete hostname, reset must fail instead
+        of trusting the client-controlled Host header.
+        """
+        user = self._create_user("user")
+        params = {
+            "username": user.username,
+        }
+        # mail.outbox is not cleared between tests in the same run
+        mail.outbox = []
+        with override_settings(ALLOWED_HOSTS=["*"]):
+            with DisableStderr():
+                resp = self.client.post(
+                    "/user/api/v2/password_reset",
+                    json.dumps(params),
+                    "application/json",
+                    HTTP_HOST="attacker.example",
+                )
+
+        self.assertEqual(resp.status_code, 500)
+        # the 500 also triggers Django's AdminEmailHandler error report, so
+        # only assert that no reset email reached the victim's address
+        victim_email = user.email
+        self.assertFalse(
+            any(victim_email in m.to for m in mail.outbox),
+            "reset email must not be sent when failing fast",
+        )
 
     def test_password_reset_confirm(self):
         user = self._create_user("user")
@@ -719,6 +796,59 @@ class ViewTest(AironeViewTest):
             "/user/api/v2/password_reset/confirm", json.dumps(params), "application/json"
         )
         self.assertEqual(resp.status_code, 400)
+
+    def _confirm_password_reset(self, user, password="new-password"):
+        params = {
+            "uidb64": urlsafe_base64_encode(force_bytes(user.pk)),
+            "token": default_token_generator.make_token(user),
+            "password1": password,
+            "password2": password,
+        }
+        return self.client.post(
+            "/user/api/v2/password_reset/confirm", json.dumps(params), "application/json"
+        )
+
+    def test_password_reset_confirm_with_empty_password_user(self):
+        # Accounts without a password (service, LDAP, SSO and imported users)
+        # store an empty password, which has_usable_password() reports as
+        # usable. The reset flow must still refuse them.
+        user = User.objects.create(username="empty-password", email="empty@example.com")
+        self.assertEqual(user.password, "")
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(User.objects.get(id=user.id).password, "")
+
+    def test_password_reset_confirm_with_unusable_password_user(self):
+        user = self._create_user("unusable-password")
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(User.objects.get(id=user.id).has_usable_password())
+
+    def test_password_reset_confirm_with_non_local_user(self):
+        user = self._create_user(
+            "ldap-user", authenticate_type=User.AuthenticateType.AUTH_TYPE_LDAP
+        )
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(User.objects.get(id=user.id).check_password("ldap-user"))
+
+    def test_password_reset_confirm_with_inactive_user(self):
+        user = self._create_user("inactive-user")
+        user.is_active = False
+        user.save(update_fields=["is_active"])
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(User.objects.get(id=user.id).check_password("inactive-user"))
 
     def test_patch_user_password(self):
         user = self.guest_login()
@@ -963,6 +1093,22 @@ class ViewTest(AironeViewTest):
 
         resp = self.client.post("/user/api/v2/%d/token/" % other_user.id)
         self.assertEqual(resp.status_code, 403)
+
+    def test_post_change_auth_of_another_user_is_forbidden(self):
+        self.guest_login()
+        target = self._create_user("target")
+
+        # Switching another account to LDAP would hand it over to whoever knows an
+        # LDAP password bound to the same username.
+        resp = self.client.patch(
+            "/user/api/v2/%d/auth" % target.id,
+            json.dumps({"ldap_password": "CORRECT_PASSWORD"}),
+            "application/json",
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        target.refresh_from_db()
+        self.assertEqual(target.authenticate_type, User.AuthenticateType.AUTH_TYPE_LOCAL)
 
 
 class RecentActivityAPITest(ViewTest):

@@ -17,7 +17,7 @@ import { ExtendButtonBaseTypeMap } from "@mui/material/ButtonBase/ButtonBase";
 import { IconButtonTypeMap } from "@mui/material/IconButton/IconButton";
 import { OverridableComponent } from "@mui/material/OverridableComponent";
 import { styled } from "@mui/material/styles";
-import { FC, useMemo } from "react";
+import { FC, useMemo, useState } from "react";
 import { Link } from "react-router";
 
 import { SearchResultsTableHead } from "./SearchResultsTableHead";
@@ -39,7 +39,16 @@ import {
 } from "components/entry/AttributeValue";
 import { entryDetailsPath, entryEditPath } from "routes/Routes";
 import { AdvancedSerarchResultListParam } from "services/Constants";
-import { AttrsFilter } from "services/entry/AdvancedSearch";
+import { ServerContext } from "services/ServerContext";
+import {
+  AttrsFilter,
+  ENTRY_NAME_SORT_TARGET,
+} from "services/entry/AdvancedSearch";
+import {
+  getAdvancedSearchColumnOrderKey,
+  readAdvancedSearchColumnOrder,
+  writeAdvancedSearchColumnOrder,
+} from "services/entry/AdvancedSearchColumnOrder";
 
 const StyledIconButton = styled(IconButton)(({ theme }) => ({
   margin: theme.spacing(1),
@@ -113,6 +122,17 @@ export const SearchResults: FC<Props> = ({
   omitHeadline = false,
   entityAttrs = [],
 }) => {
+  const bulkReadonlyEntityIds =
+    ServerContext.getInstance()?.bulkReadonlyEntityIds;
+  const bulkEditableModelIds = entityIds.filter(
+    (id) => !bulkReadonlyEntityIds?.has(id),
+  );
+  const hideBulkSelection =
+    isReadonly || (entityIds.length > 0 && bulkEditableModelIds.length === 0);
+  const visibleBulkEntryIds = results.values
+    .filter(({ entity }) => !bulkReadonlyEntityIds?.has(entity.id))
+    .map(({ entry }) => entry.id);
+
   // attrTypes are sourced from entityAttrs (the EntityAttr definitions),
   // which always include freshly-added attributes regardless of whether any
   // Entry/ES document references them yet. Falling back to results.values[0]
@@ -120,7 +140,7 @@ export const SearchResults: FC<Props> = ({
   // (Issue #3449: the previous row-0-only lookup returned undefined for any
   // attribute added after the existing entries were last indexed, which
   // bubbled into AttributeValueField as type=0 and threw.)
-  const [attrNames, attrTypes] = useMemo(() => {
+  const [availableAttrNames, attrTypes] = useMemo(() => {
     const _attrNames = Object.keys(defaultAttrsFilter);
     const _attrTypes = Object.fromEntries(
       _attrNames.map((attrName) => [
@@ -134,6 +154,44 @@ export const SearchResults: FC<Props> = ({
     );
     return [_attrNames, _attrTypes];
   }, [defaultAttrsFilter, results.values, entityAttrs]);
+
+  const columnOrderKey = getAdvancedSearchColumnOrderKey(
+    entityIds,
+    searchAllEntities,
+  );
+  const [columnOrder, setColumnOrder] = useState(() => ({
+    key: columnOrderKey,
+    names: readAdvancedSearchColumnOrder(columnOrderKey),
+  }));
+  const savedOrder =
+    columnOrder.key === columnOrderKey
+      ? columnOrder.names
+      : readAdvancedSearchColumnOrder(columnOrderKey);
+  const availableColumns = [ENTRY_NAME_SORT_TARGET, ...availableAttrNames];
+  const columnNames = savedOrder.includes(ENTRY_NAME_SORT_TARGET)
+    ? [
+        ...savedOrder.filter((name) => availableColumns.includes(name)),
+        ...availableColumns.filter((name) => !savedOrder.includes(name)),
+      ]
+    : [
+        ENTRY_NAME_SORT_TARGET,
+        ...savedOrder.filter((name) => availableAttrNames.includes(name)),
+        ...availableAttrNames.filter((name) => !savedOrder.includes(name)),
+      ];
+  const attrNames = columnNames.filter(
+    (name) => name !== ENTRY_NAME_SORT_TARGET,
+  );
+
+  const handleReorderColumn = (source: string, target: string) => {
+    const from = columnNames.indexOf(source);
+    const to = columnNames.indexOf(target);
+    if (from < 0 || to < 0 || from === to) return;
+    const next = [...columnNames];
+    next.splice(from, 1);
+    next.splice(to, 0, source);
+    setColumnOrder({ key: columnOrderKey, names: next });
+    writeAdvancedSearchColumnOrder(columnOrderKey, next);
+  };
 
   const joinedAttrSources = useMemo(
     () => ({
@@ -166,14 +224,13 @@ export const SearchResults: FC<Props> = ({
   };
 
   const handleChangeAllBulkOperationEntryIds = (checked: boolean) => {
-    const visibleIds = results.values.map((value) => value.entry.id);
     if (checked) {
       setBulkOperationEntryIds([
-        ...new Set([...bulkOperationEntryIds, ...visibleIds]),
+        ...new Set([...bulkOperationEntryIds, ...visibleBulkEntryIds]),
       ]);
     } else {
       setBulkOperationEntryIds(
-        bulkOperationEntryIds.filter((id) => !visibleIds.includes(id)),
+        bulkOperationEntryIds.filter((id) => !visibleBulkEntryIds.includes(id)),
       );
     }
   };
@@ -184,6 +241,8 @@ export const SearchResults: FC<Props> = ({
         <TableContainer component={Paper}>
           <Table id="table_result_list">
             <SearchResultsTableHead
+              columnNames={columnNames}
+              onReorderColumn={handleReorderColumn}
               entityAttrs={entityAttrs}
               hasReferral={hasReferral}
               attrTypes={attrTypes}
@@ -194,23 +253,27 @@ export const SearchResults: FC<Props> = ({
               defaultAttrsFilter={defaultAttrsFilter}
               defaultSort={defaultSort}
               entityIds={entityIds}
+              bulkEditableModelIds={bulkEditableModelIds}
               searchAllEntities={searchAllEntities}
               joinAttrs={joinAttrs}
               handleChangeAllBulkOperationEntryIds={
                 handleChangeAllBulkOperationEntryIds
               }
-              isReadonly={isReadonly}
+              isReadonly={hideBulkSelection}
+              canSelectVisibleEntries={
+                results.values.length === 0 || visibleBulkEntryIds.length > 0
+              }
               isNarrowDown={isNarrowDown}
               omitHeadline={omitHeadline}
               totalCount={results.count}
               matchedCount={results.totalCount}
               allVisibleSelected={
-                results.values.length > 0 &&
-                results.values.every((value) =>
-                  bulkOperationEntryIds.includes(value.entry.id),
+                visibleBulkEntryIds.length > 0 &&
+                visibleBulkEntryIds.every((id) =>
+                  bulkOperationEntryIds.includes(id),
                 )
               }
-              selectedEntries={
+              selectedEntries={(
                 selectedEntries ??
                 results.values
                   .filter((result) =>
@@ -221,15 +284,16 @@ export const SearchResults: FC<Props> = ({
                     name: result.entry.name,
                     modelId: result.entity.id,
                   }))
-              }
+              ).filter(({ modelId }) => !bulkReadonlyEntityIds?.has(modelId))}
             />
             <TableBody ref={bodyRef}>
               {results.values?.map((result) => (
                 <StyledTableRow key={result.entry.id}>
                   {/* Bulk operation checkbox would be invisible when Readonly mode is true */}
-                  {!isReadonly && (
+                  {!hideBulkSelection && (
                     <TableCell sx={{ padding: 0 }}>
                       <Checkbox
+                        disabled={bulkReadonlyEntityIds?.has(result.entity.id)}
                         checked={bulkOperationEntryIds.includes(
                           result.entry.id,
                         )}
@@ -243,115 +307,122 @@ export const SearchResults: FC<Props> = ({
                     </TableCell>
                   )}
 
-                  <TableCell>
-                    {omitHeadline ? (
-                      // show edit icon instead of item name when omitHeadline is true
-                      <StyledIconButton
-                        component={Link}
-                        to={entryEditPath(result.entity.id, result.entry.id)}
-                      >
-                        <EditOutlinedIcon />
-                      </StyledIconButton>
+                  {columnNames.map((attrName) =>
+                    attrName === ENTRY_NAME_SORT_TARGET ? (
+                      <TableCell key={attrName} data-search-entry-name>
+                        {omitHeadline ? (
+                          <StyledIconButton
+                            component={Link}
+                            to={entryEditPath(
+                              result.entity.id,
+                              result.entry.id,
+                            )}
+                          >
+                            <EditOutlinedIcon />
+                          </StyledIconButton>
+                        ) : (
+                          <Box
+                            component={AironeLink}
+                            to={entryDetailsPath(
+                              result.entity.id,
+                              result.entry.id,
+                            )}
+                          >
+                            {result.entry.name}
+                          </Box>
+                        )}
+                      </TableCell>
                     ) : (
-                      // show each item name
-                      <Box
-                        component={AironeLink}
-                        to={entryDetailsPath(result.entity.id, result.entry.id)}
+                      <TableCell
+                        key={attrName}
+                        data-search-attribute={attrName}
+                        sx={
+                          result.joinedAttrs?.[attrName] != null ||
+                          joinedAttrSources[attrName] != null ||
+                          arraySourceNames.has(attrName)
+                            ? { verticalAlign: "top" }
+                            : undefined
+                        }
                       >
-                        {result.entry.name}
-                      </Box>
-                    )}
-                  </TableCell>
-                  {attrNames.map((attrName) => (
-                    <TableCell
-                      key={attrName}
-                      data-search-attribute={attrName}
-                      sx={
-                        result.joinedAttrs?.[attrName] != null ||
-                        joinedAttrSources[attrName] != null ||
-                        arraySourceNames.has(attrName)
-                          ? { verticalAlign: "top" }
-                          : undefined
-                      }
-                    >
-                      {(() => {
-                        const joined = result.joinedAttrs?.[attrName]?.values;
-                        const baseAttrName = joinedAttrSources[attrName];
-                        const source = baseAttrName
-                          ? result.attrs[baseAttrName]?.value
-                          : undefined;
-                        const sourceLength =
-                          source?.asArrayObject?.length ??
-                          source?.asArrayNamedObject?.length ??
-                          source?.asArrayGroup?.length ??
-                          source?.asArrayRole?.length ??
-                          0;
-                        if (joined != null || sourceLength > 0) {
-                          return (
-                            <AttributeValueList
-                              data-source-attribute={baseAttrName}
-                            >
-                              {Array.from(
-                                {
-                                  length: Math.max(
-                                    joined?.length ?? 0,
-                                    sourceLength,
-                                  ),
-                                },
-                                (_, index) => {
-                                  const info = joined?.[index];
-                                  return (
-                                    <AttributeValueListItem
-                                      key={index}
-                                      sx={{ boxSizing: "border-box" }}
-                                    >
-                                      <Box
-                                        sx={{
-                                          width: "100%",
-                                          minHeight: 0,
-                                          maxHeight: "100%",
-                                          overflowY: "auto",
-                                          "& > .MuiList-root > .MuiListItem-root":
-                                            {
-                                              padding: 0,
-                                            },
-                                        }}
+                        {(() => {
+                          const joined = result.joinedAttrs?.[attrName]?.values;
+                          const baseAttrName = joinedAttrSources[attrName];
+                          const source = baseAttrName
+                            ? result.attrs[baseAttrName]?.value
+                            : undefined;
+                          const sourceLength =
+                            source?.asArrayObject?.length ??
+                            source?.asArrayNamedObject?.length ??
+                            source?.asArrayGroup?.length ??
+                            source?.asArrayRole?.length ??
+                            0;
+                          if (joined != null || sourceLength > 0) {
+                            return (
+                              <AttributeValueList
+                                data-source-attribute={baseAttrName}
+                              >
+                                {Array.from(
+                                  {
+                                    length: Math.max(
+                                      joined?.length ?? 0,
+                                      sourceLength,
+                                    ),
+                                  },
+                                  (_, index) => {
+                                    const info = joined?.[index];
+                                    return (
+                                      <AttributeValueListItem
+                                        key={index}
+                                        sx={{ boxSizing: "border-box" }}
                                       >
-                                        {info == null ? (
-                                          "\u00a0"
-                                        ) : info.isReadable ? (
-                                          <AttributeValue attrInfo={info} />
-                                        ) : (
-                                          <Typography>
-                                            Permission denied.
-                                          </Typography>
-                                        )}
-                                      </Box>
-                                    </AttributeValueListItem>
-                                  );
-                                },
-                              )}
-                            </AttributeValueList>
-                          );
-                        }
-                        const info = result.attrs[attrName];
-                        if (info != null) {
-                          return (
-                            <>
-                              {info.isReadable ? (
-                                <AttributeValue attrInfo={info} />
-                              ) : (
-                                <Typography>Permission denied.</Typography>
-                              )}
-                            </>
-                          );
-                        } else if (!result.isReadable) {
-                          return <Typography>Permission denied.</Typography>;
-                        }
-                        return null;
-                      })()}
-                    </TableCell>
-                  ))}
+                                        <Box
+                                          sx={{
+                                            width: "100%",
+                                            minHeight: 0,
+                                            maxHeight: "100%",
+                                            overflowY: "auto",
+                                            "& > .MuiList-root > .MuiListItem-root":
+                                              {
+                                                padding: 0,
+                                              },
+                                          }}
+                                        >
+                                          {info == null ? (
+                                            "\u00a0"
+                                          ) : info.isReadable ? (
+                                            <AttributeValue attrInfo={info} />
+                                          ) : (
+                                            <Typography>
+                                              Permission denied.
+                                            </Typography>
+                                          )}
+                                        </Box>
+                                      </AttributeValueListItem>
+                                    );
+                                  },
+                                )}
+                              </AttributeValueList>
+                            );
+                          }
+                          const info = result.attrs[attrName];
+                          if (info != null) {
+                            return (
+                              <>
+                                {info.isReadable ? (
+                                  <AttributeValue attrInfo={info} />
+                                ) : (
+                                  <Typography>Permission denied.</Typography>
+                                )}
+                              </>
+                            );
+                          } else if (!result.isReadable) {
+                            return <Typography>Permission denied.</Typography>;
+                          }
+                          return null;
+                        })()}
+                      </TableCell>
+                    ),
+                  )}
                   {hasReferral && (
                     <TableCell>
                       <List>

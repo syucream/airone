@@ -41,7 +41,7 @@ const server = setupServer(
   }),
 );
 
-beforeAll(() => server.listen());
+beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 
 afterEach(() => server.resetHandlers());
 
