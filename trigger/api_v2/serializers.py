@@ -165,9 +165,12 @@ class TriggerParentBaseSerializer(serializers.ModelSerializer[TriggerParent]):
         if not entity:
             raise ValidationError("Invalid entity_id(%s) was specified" % data["entity_id"])
 
+        # An existing trigger stays on its Entity; its attrs are checked against it below.
+        if self.instance is not None and self.instance.entity_id != entity.id:
+            raise ValidationError("entity_id cannot be changed on an existing trigger")
+
         # A trigger rewrites entries of its Entity, so it requires the same permission
-        # as changing the Entity itself (EntityAPI update). On update this is the
-        # destination Entity; the current one is checked by the view's object permission.
+        # as changing the Entity itself (EntityAPI update).
         user = self.context["request"].user
         if not user.has_permission(entity, ACLType.Writable):
             raise PermissionDenied("Does not have permission to configure triggers of this entity")
@@ -200,18 +203,13 @@ class TriggerParentCreateSerializer(TriggerParentBaseSerializer):
 
 
 class TriggerParentUpdateSerializer(TriggerParentBaseSerializer):
-    # Keep the clear/move/re-register steps all-or-nothing when an input is rejected.
+    # Keep clear and re-register all-or-nothing when an input is rejected midway.
     @transaction.atomic
     def update(
         self, parent_condition: TriggerParent, validated_data: dict[str, Any]
     ) -> TriggerParent:
         # clear configurations that have already been registered in this TriggerParent
         parent_condition.clear()
-
-        # validate() checked the attrs against this Entity, so the trigger must follow it
-        if parent_condition.entity_id != validated_data["entity_id"]:
-            parent_condition.entity_id = validated_data["entity_id"]
-            parent_condition.save(update_fields=["entity"])
 
         # update parent_condition's configuration
         parent_condition.update(

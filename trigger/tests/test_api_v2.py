@@ -787,58 +787,47 @@ class EntityPermissionTest(AironeViewTest):
         self.assertEqual(resp.status_code, 404)
         self.assertEqual(self._conditions_of(self.trigger_parent), ["initial"])
 
-    def test_update_to_other_entity_requires_writable_permission_on_both(self):
-        other = self._create_private_entity("other-book")
-        url = "/trigger/api/v2/%s" % self.trigger_parent.id
-
-        # Writable on the destination only: the current Entity is merely readable.
-        self.entity.readable.roles.add(self.role)
-        other.writable.roles.add(self.role)
-        resp = self.client.put(url, json.dumps(self._params(other)), "application/json")
-        self.assertEqual(resp.status_code, 403)
-
-        # Writable on the current Entity only: the destination is merely readable.
-        other.writable.roles.remove(self.role)
-        other.readable.roles.add(self.role)
-        self.entity.writable.roles.add(self.role)
-        resp = self.client.put(url, json.dumps(self._params(other)), "application/json")
-        self.assertEqual(resp.status_code, 403)
-
+    def _assert_trigger_unchanged(self):
         self.trigger_parent.refresh_from_db()
         self.assertEqual(self.trigger_parent.entity, self.entity)
         self.assertEqual(self._conditions_of(self.trigger_parent), ["initial"])
+        self.assertEqual(
+            [x.attr.parent_entity for x in self.trigger_parent.actions.all()], [self.entity]
+        )
 
-        # Writable on both: the trigger moves together with its attrs.
+    def test_update_rejects_entity_change(self):
+        other = self._create_private_entity("other-book")
+        url = "/trigger/api/v2/%s" % self.trigger_parent.id
+        self.entity.writable.roles.add(self.role)
+
+        # Without Writable on the other Entity.
+        other.readable.roles.add(self.role)
+        resp = self.client.put(url, json.dumps(self._params(other)), "application/json")
+        self.assertEqual(resp.status_code, 400)
+        self._assert_trigger_unchanged()
+
+        # With Writable on the other Entity, changing the Entity is still not allowed.
         other.writable.roles.add(self.role)
         resp = self.client.put(url, json.dumps(self._params(other)), "application/json")
-        self.assertEqual(resp.status_code, 200)
-        self.trigger_parent.refresh_from_db()
-        self.assertEqual(self.trigger_parent.entity, other)
-        self.assertEqual(
-            {x.attr.parent_entity for x in self.trigger_parent.conditions.all()}, {other}
-        )
-        self.assertEqual({x.attr.parent_entity for x in self.trigger_parent.actions.all()}, {other})
+        self.assertEqual(resp.status_code, 400)
+        self._assert_trigger_unchanged()
 
-    def test_failed_move_leaves_trigger_unchanged(self):
-        other = self._create_private_entity("other-book")
+    def test_failed_update_leaves_trigger_unchanged(self):
         self.entity.writable.roles.add(self.role)
-        other.writable.roles.add(self.role)
 
-        # A deleted attr still belongs to "other" but is rejected while re-registering.
-        memo = other.attrs.get(name="memo")
+        # A deleted attr still belongs to the Entity but is rejected while re-registering,
+        # after the existing configuration has already been cleared.
+        memo = self.entity.attrs.get(name="memo")
         memo.is_active = False
         memo.save()
 
         resp = self.client.put(
             "/trigger/api/v2/%s" % self.trigger_parent.id,
-            json.dumps(self._params(other)),
+            json.dumps(self._params(self.entity)),
             "application/json",
         )
         self.assertEqual(resp.status_code, 400)
-        self.trigger_parent.refresh_from_db()
-        self.assertEqual(self.trigger_parent.entity, self.entity)
-        self.assertEqual(self._conditions_of(self.trigger_parent), ["initial"])
-        self.assertEqual(self.trigger_parent.actions.count(), 1)
+        self._assert_trigger_unchanged()
 
     def test_delete_requires_writable_permission_on_entity(self):
         url = "/trigger/api/v2/%s" % self.trigger_parent.id
