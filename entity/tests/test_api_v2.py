@@ -2,24 +2,32 @@ import datetime
 import json
 import logging
 from unittest import mock
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 import requests
 import yaml
 from django.conf import settings
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 
 from acl.models import ACLBase, ACLType
+from airone.lib.drf import YAMLRenderer
 from airone.lib.log import Logger
-from airone.lib.test import AironeViewTest
+from airone.lib.test import AironeViewTest, load_export_payload
 from airone.lib.types import AttrType
+from common.lib.import_detector import ImportType
+from common.tests.compat import post_import
 from entity import tasks
+from entity.api_v2.serializers import EntityImportExportRootSerializer, EntityUpdateSerializer
 from entity.models import Entity, EntityAttr, ItemNameType
-from entry.models import Entry
+from entry.models import AttributeValue, Entry
 from entry.tasks import create_entry_v2
 from group.models import Group
+from isolation.models import IsolationAction, IsolationParent
+from job.models import Job, JobStatus
 from role.models import Role
 from trigger import tasks as trigger_tasks
 from trigger.models import TriggerCondition
@@ -57,6 +65,43 @@ class ViewTest(AironeViewTest):
 
         return resp
 
+    @patch.object(Job, "run")
+    def test_model_bulk_operations_policy_can_be_enabled_and_disabled(self, run):
+        entity = self.create_entity(
+            self.user, "Bulk policy", attrs=[{"name": "Value", "type": AttrType.STRING}]
+        )
+        entry = self.add_entry(self.user, "Example", entity)
+        attr = entity.attrs.get(name="Value")
+        model_url = f"/entity/api/v2/{entity.id}/"
+        update_data = {"modelid": entity.id, "value": {"id": attr.id, "value": "changed"}}
+        delete_url = f"/entry/api/v2/bulk_delete/?ids={entry.id}"
+
+        response = self.client.put(
+            model_url, {"bulk_operations_readonly": True}, "application/json"
+        )
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertTrue(self.client.get(model_url).json()["bulk_operations_readonly"])
+        self.assertIn(entity.id, Entity.bulk_readonly_models().values_list("pk", flat=True))
+        self.assertTrue(entity.history.order_by("-history_date").first().bulk_operations_readonly)
+
+        run.reset_mock()
+        self.assertEqual(
+            self.client.put("/entry/api/v2/bulk/", update_data, "application/json").status_code, 403
+        )
+        self.assertEqual(self.client.delete(delete_url).status_code, 403)
+        run.assert_not_called()
+
+        response = self.client.put(
+            model_url, {"bulk_operations_readonly": False}, "application/json"
+        )
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertFalse(self.client.get(model_url).json()["bulk_operations_readonly"])
+        self.assertNotIn(entity.id, Entity.bulk_readonly_models().values_list("pk", flat=True))
+        self.assertEqual(
+            self.client.put("/entry/api/v2/bulk/", update_data, "application/json").status_code, 202
+        )
+        self.assertEqual(self.client.delete(delete_url).status_code, 204)
+
     def test_retrieve_entity(self):
         self.entity.attrs.all().delete()
         self.entity.webhooks.all().delete()
@@ -67,6 +112,7 @@ class ViewTest(AironeViewTest):
             {
                 "id": self.entity.id,
                 "is_toplevel": False,
+                "bulk_operations_readonly": False,
                 "item_name_pattern": "",
                 "item_name_type": "US",
                 "name": "test-entity",
@@ -547,7 +593,10 @@ class ViewTest(AironeViewTest):
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.json()["attrs"][0]["is_writable"])
 
-    @mock.patch("airone.lib.custom_view.is_custom", mock.Mock(return_value=True))
+    @mock.patch(
+        "airone.lib.custom_view.is_custom",
+        mock.Mock(side_effect=lambda handler_name, *args: handler_name == "get_entity_attr"),
+    )
     @mock.patch("airone.lib.custom_view.call_custom")
     def test_retrieve_entity_with_customview(self, mock_call_custom):
         def side_effect(handler_name, entity_name, entity, entity_attrs):
@@ -2365,6 +2414,133 @@ class ViewTest(AironeViewTest):
         )
         self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
 
+    def test_update_entity_with_isolation_rule_of_another_entity(self):
+        # an isolation rule that belongs to an entity the user is editing elsewhere
+        other_entity: Entity = self.create_entity(self.user, "other-entity")
+        other_rule: IsolationParent = IsolationParent.objects.create(entity=other_entity)
+
+        params = {
+            "isolation_rules": [
+                {
+                    "id": other_rule.id,
+                    "conditions": [],
+                    "action": {"is_prevent_all": True},
+                }
+            ],
+        }
+        resp = self.client.put(
+            "/entity/api/v2/%d/" % self.entity.id, json.dumps(params), "application/json"
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(
+            resp.json(),
+            {
+                "isolation_rules": [
+                    {
+                        "id": [
+                            {
+                                "code": "AE-230000",
+                                "message": "Invalid id(%s) object does not exist" % other_rule.id,
+                            }
+                        ]
+                    }
+                ]
+            },
+        )
+
+        # the other entity's isolation rule has not been touched
+        self.assertEqual(IsolationParent.objects.filter(id=other_rule.id).count(), 1)
+        self.assertEqual(other_rule.conditions.count(), 0)
+        self.assertEqual(IsolationAction.objects.filter(parent=other_rule).count(), 0)
+        self.assertEqual(self.entity.isolation_rules.count(), 0)
+
+    def test_update_entity_with_own_isolation_rule(self):
+        # a rule id that belongs to the entity being edited is still accepted,
+        # so the ownership check above does not break the normal flow
+        rule: IsolationParent = IsolationParent.objects.create(entity=self.entity)
+
+        params = {
+            "isolation_rules": [
+                {
+                    "id": rule.id,
+                    "conditions": [],
+                    "action": {"is_prevent_all": True},
+                }
+            ],
+        }
+        resp = self.client.put(
+            "/entity/api/v2/%d/" % self.entity.id, json.dumps(params), "application/json"
+        )
+        self.assertEqual(resp.status_code, 202)
+
+    def test_create_entity_with_isolation_rule_of_another_entity(self):
+        # creating an entity while pointing at a rule that belongs to somebody
+        # else used to adopt (and clear) that rule instead of creating a new one
+        other_entity: Entity = self.create_entity(self.user, "create-other-entity")
+        other_rule: IsolationParent = IsolationParent.objects.create(entity=other_entity)
+        other_rule.save_conditions([])
+        IsolationAction.objects.create(parent=other_rule, is_prevent_all=False)
+
+        params = {
+            "name": "new-entity-with-foreign-rule",
+            "isolation_rules": [
+                {
+                    "id": other_rule.id,
+                    "conditions": [],
+                    "action": {"is_prevent_all": True},
+                }
+            ],
+        }
+        resp = self.client.post("/entity/api/v2/", json.dumps(params), "application/json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(Entity.objects.filter(name="new-entity-with-foreign-rule").exists())
+
+        # the victim rule keeps the action it had
+        self.assertEqual(IsolationAction.objects.get(parent=other_rule).is_prevent_all, False)
+
+    def test_update_entity_applies_own_isolation_rule(self):
+        """The serializer path the EDIT_ENTITY_V2 task uses keeps own rule ids."""
+        rule: IsolationParent = IsolationParent.objects.create(entity=self.entity)
+
+        params = {
+            "isolation_rules": [
+                {
+                    "id": rule.id,
+                    "conditions": [],
+                    "action": {"is_prevent_all": True},
+                }
+            ],
+        }
+        serializer = EntityUpdateSerializer(
+            instance=self.entity, data=params, context={"_user": self.user}
+        )
+        self.assertTrue(serializer.is_valid())
+        serializer.update_remaining(self.entity, serializer.validated_data)
+
+        # the specified rule is updated in place instead of being re-created
+        self.assertEqual(self.entity.isolation_rules.count(), 1)
+        self.assertEqual(IsolationAction.objects.get(parent=rule).is_prevent_all, True)
+
+    def test_update_entity_isolation_rule_with_foreign_id_is_rejected_by_serializer(self):
+        """The same validation has to protect the EDIT_ENTITY_V2 task path."""
+        other_entity: Entity = self.create_entity(self.user, "serializer-other-entity")
+        other_rule: IsolationParent = IsolationParent.objects.create(entity=other_entity)
+
+        params = {
+            "isolation_rules": [
+                {
+                    "id": other_rule.id,
+                    "conditions": [],
+                    "action": {"is_prevent_all": True},
+                }
+            ],
+        }
+        serializer = EntityUpdateSerializer(
+            instance=self.entity, data=params, context={"_user": self.user}
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("isolation_rules", serializer.errors)
+
     def test_update_entity_with_invalid_param_webhooks(self):
         params = {
             "webhooks": "hoge",
@@ -3644,6 +3820,19 @@ class ViewTest(AironeViewTest):
         self.assertEqual(len(histories), 1)
         self.assertEqual(len(histories[0]["details"]), 7)
 
+    def test_history_without_permission(self):
+        # make the entity invisible for everybody except users who have explicit ACLs
+        self.entity.is_public = False
+        self.entity.save()
+
+        resp = self.client.get("/entity/api/v2/history/%s" % self.entity.id)
+        self.assertEqual(resp.status_code, 403)
+
+        # a superuser can still read the history of any entity
+        self.admin_login()
+        resp = self.client.get("/entity/api/v2/history/%s" % self.entity.id)
+        self.assertEqual(resp.status_code, 200)
+
     def test_import(self):
         self.admin_login()
 
@@ -3655,7 +3844,9 @@ class ViewTest(AironeViewTest):
         ACLBase.objects.create(id=1000, name="entity1", created_user=user)
 
         fp = self.open_fixture_file("entity.yaml")
-        resp = self.client.post("/entity/api/v2/import", fp.read(), content_type="application/yaml")
+        resp = post_import(
+            self, "/entity/api/v2/import", fp.read(), content_type="application/yaml"
+        )
         self.assertEqual(resp.status_code, 200)
         fp.close()
 
@@ -3747,8 +3938,8 @@ class ViewTest(AironeViewTest):
         payload = fp.read()
         fp.close()
         self.assertEqual(
-            self.client.post(
-                "/entity/api/v2/import", payload, content_type="application/yaml"
+            post_import(
+                self, "/entity/api/v2/import", payload, content_type="application/yaml"
             ).status_code,
             200,
         )
@@ -3778,6 +3969,50 @@ class ViewTest(AironeViewTest):
         # the preview did not apply the change
         self.assertEqual(Entity.objects.get(name="entity").note, "note1")
 
+    def test_exported_entity_round_trip_preserves_item_name_pattern(self):
+        entity = Entity.objects.create(
+            name="round-trip", created_user=self.user, item_name_pattern="^original$"
+        )
+        exported = yaml.safe_load(
+            YAMLRenderer().render(
+                EntityImportExportRootSerializer({"Entity": [entity], "EntityAttr": []}).data
+            )
+        )
+
+        self.assertEqual(exported["Entity"][0]["item_name_pattern"], "^original$")
+        preview = self._preview_import(yaml.safe_dump(exported))
+        self.assertEqual(preview["summary"]["errored"], 0)
+        self.assertEqual(preview["rows"][0]["action"], "unchanged")
+
+        exported["Entity"][0]["item_name_pattern"] = "^changed$"
+        changed = yaml.safe_dump(exported)
+        preview = self._preview_import(changed)
+        self.assertEqual(
+            preview["rows"][0]["changes"],
+            [{"field": "item_name_pattern", "before": "^original$", "after": "^changed$"}],
+        )
+        import_url = "/entity/api/v2/import"
+        response = self.client.post(import_url, changed, content_type="application/yaml")
+        self.assertEqual(response.status_code, 200)
+        entity.refresh_from_db()
+        self.assertEqual(entity.item_name_pattern, "^changed$")
+
+        del exported["Entity"][0]["item_name_pattern"]
+        legacy = yaml.safe_dump(exported)
+        self.assertEqual(self._preview_import(legacy)["rows"][0]["action"], "unchanged")
+        response = self.client.post(import_url, legacy, content_type="application/yaml")
+        self.assertEqual(response.status_code, 200)
+        entity.refresh_from_db()
+        self.assertEqual(entity.item_name_pattern, "^changed$")
+
+        exported["Entity"][0]["item_name_pattern"] = ""
+        cleared = yaml.safe_dump(exported)
+        self.assertEqual(self._preview_import(cleared)["rows"][0]["action"], "update")
+        response = self.client.post(import_url, cleared, content_type="application/yaml")
+        self.assertEqual(response.status_code, 200)
+        entity.refresh_from_db()
+        self.assertEqual(entity.item_name_pattern, "")
+
     def test_import_preview_surfaces_rows_the_import_would_drop(self):
         self.admin_login()
         self._clear_entities()
@@ -3798,6 +4033,36 @@ class ViewTest(AironeViewTest):
                 "refer to invalid entity object",
             ],
         )
+
+    def test_import_new_attr_into_unwritable_entity_is_skipped(self):
+        owner = User.objects.create(username="owner")
+        self.create_entity(owner, "private-entity", is_public=False)
+
+        payload = yaml.dump(
+            {
+                "Entity": [],
+                "EntityAttr": [
+                    {
+                        "name": "injected",
+                        "entity": "private-entity",
+                        "type": int(AttrType.STRING),
+                        "refer": "",
+                        "created_user": self.user.username,
+                        "is_mandatory": False,
+                    }
+                ],
+            }
+        )
+
+        # the preview reports the row the way the import treats it
+        body = self._preview_import(payload)
+        row = next(x for x in body["rows"] if x["name"] == "injected")
+        self.assertEqual(row["action"], "skip")
+        self.assertEqual(row["reason"], "permission_denied")
+
+        resp = post_import(self, "/entity/api/v2/import", payload, content_type="application/yaml")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(EntityAttr.objects.filter(name="injected").exists())
 
     def test_import_preview_pages_its_rows(self):
         self.admin_login()
@@ -3894,7 +4159,9 @@ class ViewTest(AironeViewTest):
         self.entity.delete()
 
         fp = self.open_fixture_file("entity_with_unnecessary_param.yaml")
-        resp = self.client.post("/entity/api/v2/import", fp.read(), content_type="application/yaml")
+        resp = post_import(
+            self, "/entity/api/v2/import", fp.read(), content_type="application/yaml"
+        )
         self.assertEqual(resp.status_code, 200)
         fp.close()
 
@@ -3911,8 +4178,8 @@ class ViewTest(AironeViewTest):
 
         fp = self.open_fixture_file("entity_without_mandatory_param.yaml")
         with self.assertLogs(logger=Logger, level=logging.WARNING) as warning_log:
-            resp = self.client.post(
-                "/entity/api/v2/import", fp.read(), content_type="application/yaml"
+            resp = post_import(
+                self, "/entity/api/v2/import", fp.read(), content_type="application/yaml"
             )
             self.assertEqual(resp.status_code, 200)
 
@@ -3944,8 +4211,8 @@ class ViewTest(AironeViewTest):
 
         fp = self.open_fixture_file("entity.yaml")
         with self.assertLogs(logger=Logger, level=logging.WARNING) as warning_log:
-            resp = self.client.post(
-                "/entity/api/v2/import", fp.read(), content_type="application/yaml"
+            resp = post_import(
+                self, "/entity/api/v2/import", fp.read(), content_type="application/yaml"
             )
             self.assertEqual(resp.status_code, 200)
 
@@ -3966,10 +4233,23 @@ class ViewTest(AironeViewTest):
     def test_export(self):
         self.admin_login()
 
-        resp = self.client.get("/entity/api/v2/export")
+        with patch.object(Job, "run") as enqueue:
+            resp = self.client.post("/entity/api/v2/export")
+        enqueue.assert_called_once_with()
+        self.assertEqual(resp.status_code, 202)
+        self.assertNotIn("Content-Disposition", resp)
+        job = Job.objects.get(id=resp.json()["id"])
+        job.run(will_delay=False)
+        job.refresh_from_db()
+        self.assertEqual(job.status, JobStatus.DONE)
+        resp = self.client.get(f"/job/api/v2/{job.id}/download")
         self.assertEqual(resp.status_code, 200)
+        self.assertRegex(
+            resp["Content-Disposition"],
+            r'^attachment; filename="entity_\d{4}_\d{2}_\d{2}_\d{2}_\d{2}\.yaml"$',
+        )
 
-        obj = yaml.load(resp.content, Loader=yaml.SafeLoader)
+        obj = load_export_payload(resp.content, ImportType.ENTITY)
         self.assertTrue(isinstance(obj, dict))
         self.assertEqual(sorted(obj.keys()), ["Entity", "EntityAttr"])
         self.assertEqual(len(obj["EntityAttr"]), self.entity.attrs.count())
@@ -4229,15 +4509,55 @@ class ViewTest(AironeViewTest):
     @mock.patch(
         "entity.tasks.create_entity_v2.delay", mock.Mock(side_effect=tasks.create_entity_v2)
     )
-    def test_create_entity_with_unsupported_type_default_value(self):
-        """Test that unsupported types clear default_value"""
+    def test_create_entity_with_object_default_values(self):
+        """Object defaults round-trip as Entry IDs through create and retrieve."""
+        first_ref = self.add_entry(self.user, "first-ref", self.ref_entity)
+        second_ref = self.add_entry(self.user, "second-ref", self.ref_entity)
         params = {
-            "name": "entity_with_unsupported_default",
+            "name": "entity_with_object_defaults",
             "attrs": [
                 {
                     "name": "object_attr",
                     "type": AttrType.OBJECT,
-                    "default_value": "some value",  # Should be cleared
+                    "default_value": first_ref.id,
+                    "referral": [self.ref_entity.id],
+                    "index": 1,
+                },
+                {
+                    "name": "array_object_attr",
+                    "type": AttrType.ARRAY_OBJECT,
+                    "default_value": [second_ref.id, first_ref.id],
+                    "referral": [self.ref_entity.id],
+                    "index": 2,
+                },
+            ],
+        }
+
+        resp = self.client.post("/entity/api/v2/", json.dumps(params), "application/json")
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+
+        entity = Entity.objects.get(name="entity_with_object_defaults")
+        object_attr = entity.attrs.get(name="object_attr")
+        array_object_attr = entity.attrs.get(name="array_object_attr")
+        self.assertEqual(object_attr.default_value, first_ref.id)
+        self.assertEqual(array_object_attr.default_value, [second_ref.id, first_ref.id])
+
+        detail = self.client.get(f"/entity/api/v2/{entity.id}/")
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        defaults = {attr["name"]: attr["default_value"] for attr in detail.json()["attrs"]}
+        self.assertEqual(defaults["object_attr"], first_ref.id)
+        self.assertEqual(defaults["array_object_attr"], [second_ref.id, first_ref.id])
+
+    def test_create_entity_rejects_object_default_from_unreferred_entity(self):
+        other_entity = self.create_entity(self.user, "other-default-entity")
+        outside = self.add_entry(self.user, "outside", other_entity)
+        params = {
+            "name": "entity_with_invalid_object_default",
+            "attrs": [
+                {
+                    "name": "object_attr",
+                    "type": AttrType.OBJECT,
+                    "default_value": outside.id,
                     "referral": [self.ref_entity.id],
                     "index": 1,
                 }
@@ -4245,12 +4565,8 @@ class ViewTest(AironeViewTest):
         }
 
         resp = self.client.post("/entity/api/v2/", json.dumps(params), "application/json")
-        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
-
-        # Verify entity was created and default_value was cleared
-        entity = Entity.objects.get(name="entity_with_unsupported_default")
-        object_attr = entity.attrs.get(name="object_attr")
-        self.assertIsNone(object_attr.default_value)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("must be active and belong", str(resp.json()))
 
     @mock.patch("entity.tasks.edit_entity_v2.delay", mock.Mock(side_effect=tasks.edit_entity_v2))
     def test_update_entity_attr_default_values(self):
@@ -4305,6 +4621,94 @@ class ViewTest(AironeViewTest):
 
         self.assertEqual(string_attr.default_value, "updated string value")
         self.assertEqual(bool_attr.default_value, True)
+
+    @mock.patch("entity.tasks.edit_entity_v2.delay", mock.Mock(side_effect=tasks.edit_entity_v2))
+    def test_update_entity_attr_clear_default_value(self):
+        """Explicitly null default_value must clear an existing default value"""
+        entity = Entity.objects.create(name="clear_default_entity", created_user=self.user)
+        string_attr = EntityAttr.objects.create(
+            name="string_attr",
+            type=AttrType.STRING,
+            created_user=self.user,
+            parent_entity=entity,
+            default_value="old default",
+        )
+        number_attr = EntityAttr.objects.create(
+            name="number_attr",
+            type=AttrType.NUMBER,
+            created_user=self.user,
+            parent_entity=entity,
+            default_value=42,
+        )
+
+        params = {
+            "id": entity.id,
+            "name": "clear_default_entity",
+            "attrs": [
+                {
+                    "id": string_attr.id,
+                    "name": "string_attr",
+                    "type": AttrType.STRING,
+                    "default_value": None,
+                    "index": 1,
+                },
+                {
+                    "id": number_attr.id,
+                    "name": "number_attr",
+                    "type": AttrType.NUMBER,
+                    "default_value": None,
+                    "index": 2,
+                },
+            ],
+        }
+
+        resp = self.client.put(
+            f"/entity/api/v2/{entity.id}/", json.dumps(params), "application/json"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+
+        # Verify default values were cleared
+        string_attr.refresh_from_db()
+        number_attr.refresh_from_db()
+
+        self.assertIsNone(string_attr.default_value)
+        self.assertIsNone(number_attr.default_value)
+
+    @mock.patch("entity.tasks.edit_entity_v2.delay", mock.Mock(side_effect=tasks.edit_entity_v2))
+    def test_update_entity_attr_default_value_kept_when_omitted(self):
+        """Omitting default_value in an update must keep the existing value"""
+        entity = Entity.objects.create(name="keep_default_entity", created_user=self.user)
+        string_attr = EntityAttr.objects.create(
+            name="string_attr",
+            type=AttrType.STRING,
+            created_user=self.user,
+            parent_entity=entity,
+            default_value="existing default",
+        )
+
+        # Update another field of the attribute without specifying default_value
+        params = {
+            "id": entity.id,
+            "name": "keep_default_entity",
+            "attrs": [
+                {
+                    "id": string_attr.id,
+                    "name": "string_attr",
+                    "type": AttrType.STRING,
+                    "note": "updated note",
+                    "index": 1,
+                },
+            ],
+        }
+
+        resp = self.client.put(
+            f"/entity/api/v2/{entity.id}/", json.dumps(params), "application/json"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+
+        string_attr.refresh_from_db()
+        self.assertEqual(string_attr.default_value, "existing default")
+        self.assertEqual(string_attr.note, "updated note")
 
     def test_retrieve_entity_includes_default_values(self):
         """Test that entity retrieval includes default_value in response"""
@@ -4443,6 +4847,331 @@ class EntityHistoryAPITest(AironeViewTest):
         resp = self.client.post("/entity/api/v2/", json.dumps(params), "application/json")
         self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
         return Entity.objects.get(name=name)
+
+    @mock.patch(
+        "entity.tasks.create_entity_v2.delay", mock.Mock(side_effect=tasks.create_entity_v2)
+    )
+    @mock.patch("entity.tasks.edit_entity_v2.delay", mock.Mock(side_effect=tasks.edit_entity_v2))
+    def test_saving_unchanged_attributes_preserves_history_and_timestamps(self):
+        first = Entity.objects.create(name="network-a", created_user=self.user)
+        second = Entity.objects.create(name="network-b", created_user=self.user)
+        attrs = [
+            {"name": "hostname", "type": AttrType.STRING, "index": 0},
+            {
+                "name": "network",
+                "type": AttrType.OBJECT,
+                "index": 1,
+                "referral": [first.id, second.id],
+            },
+        ]
+        entity = self._create_entity_via_api("server", attrs=attrs)
+        objects = list(entity.attrs.order_by("index"))
+        timestamps = {a.id: a.updated_time for a in objects}
+        snapshots = {a.id: a.history.count() for a in objects}
+        histories = list(History.objects.filter(target_obj__in=objects).values_list("id", "time"))
+        payload = [{**data, "id": obj.id} for data, obj in zip(attrs, objects)]
+        # Referral order has no effect on the relation.
+        payload[1]["referral"] = [second.id, first.id]
+        for _ in range(2):
+            resp = self.client.put(
+                f"/entity/api/v2/{entity.id}/", json.dumps({"attrs": payload}), "application/json"
+            )
+            self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        for attr in objects:
+            attr.refresh_from_db()
+            self.assertEqual(attr.updated_time, timestamps[attr.id])
+            self.assertEqual(attr.history.count(), snapshots[attr.id])
+        self.assertEqual(
+            list(History.objects.filter(target_obj__in=objects).values_list("id", "time")),
+            histories,
+        )
+
+    @mock.patch(
+        "entity.tasks.create_entity_v2.delay", mock.Mock(side_effect=tasks.create_entity_v2)
+    )
+    @mock.patch("entity.tasks.edit_entity_v2.delay", mock.Mock(side_effect=tasks.edit_entity_v2))
+    def test_saving_one_changed_attribute_leaves_other_attributes_untouched(self):
+        entity = self._create_entity_via_api(
+            "server",
+            attrs=[
+                {"name": "hostname", "type": AttrType.STRING},
+                {"name": "description", "type": AttrType.STRING},
+            ],
+        )
+        changed, unchanged = list(entity.attrs.order_by("id"))
+        old_time = unchanged.updated_time
+        old_snapshots = unchanged.history.count()
+        old_ids = set(History.objects.values_list("id", flat=True))
+        resp = self.client.put(
+            f"/entity/api/v2/{entity.id}/",
+            json.dumps(
+                {
+                    "attrs": [
+                        {"id": changed.id, "note": "new note"},
+                        {"id": unchanged.id},
+                    ]
+                }
+            ),
+            "application/json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        unchanged.refresh_from_db()
+        self.assertEqual(unchanged.updated_time, old_time)
+        self.assertEqual(unchanged.history.count(), old_snapshots)
+        details = History.objects.exclude(id__in=old_ids).filter(is_detail=True)
+        self.assertEqual(list(details.values_list("target_obj_id", flat=True)), [changed.id])
+
+    @mock.patch(
+        "entity.tasks.create_entity_v2.delay", mock.Mock(side_effect=tasks.create_entity_v2)
+    )
+    @mock.patch("entity.tasks.edit_entity_v2.delay", mock.Mock(side_effect=tasks.edit_entity_v2))
+    def test_referral_update_records_complete_before_and_after_once(self):
+        refs = [
+            Entity.objects.create(name=f"network-{i}", created_user=self.user) for i in range(4)
+        ]
+        entity = self._create_entity_via_api(
+            "server",
+            attrs=[
+                {"name": "network", "type": AttrType.OBJECT, "referral": [r.id for r in refs[:2]]},
+            ],
+        )
+        attr = entity.attrs.get()
+        old_snapshots = attr.history.count()
+        old_ids = set(History.objects.values_list("id", flat=True))
+        resp = self.client.put(
+            f"/entity/api/v2/{entity.id}/",
+            json.dumps(
+                {
+                    "attrs": [
+                        {"id": attr.id, "note": "updated", "referral": [r.id for r in refs[2:]]}
+                    ]
+                }
+            ),
+            "application/json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        self.assertEqual(attr.history.count(), old_snapshots + 1)
+        detail = History.objects.exclude(id__in=old_ids).get(is_detail=True)
+        self.assertEqual(detail.target_obj_id, attr.id)
+        resp = self.client.get(f"/entity/api/v2/{entity.id}/histories/")
+        latest = next(h for h in resp.json()["results"] if h["operation"] == History.MOD_ATTR)
+        changes = {change["target"]: change for change in latest["changes"]}
+        self.assertEqual(changes["referral"]["before"], [r.name for r in refs[:2]])
+        self.assertEqual(changes["referral"]["after"], [r.name for r in refs[2:]])
+        self.assertEqual(changes["note"]["after"], "updated")
+        # Omitting referrals in a subsequent partial update must preserve them.
+        resp = self.client.put(
+            f"/entity/api/v2/{entity.id}/",
+            json.dumps({"attrs": [{"id": attr.id, "note": "another note"}]}),
+            "application/json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        self.assertCountEqual(attr.referral.values_list("id", flat=True), [r.id for r in refs[2:]])
+
+    @mock.patch(
+        "entity.tasks.create_entity_v2.delay", mock.Mock(side_effect=tasks.create_entity_v2)
+    )
+    @mock.patch("entity.tasks.edit_entity_v2.delay", mock.Mock(side_effect=tasks.edit_entity_v2))
+    def test_referral_only_changes_and_clear_each_record_one_history(self):
+        old_ref = Entity.objects.create(name="old-network", created_user=self.user)
+        new_ref = Entity.objects.create(name="new-network", created_user=self.user)
+        entity = self._create_entity_via_api(
+            "server",
+            attrs=[
+                {"name": "network", "type": AttrType.OBJECT, "referral": [old_ref.id]},
+            ],
+        )
+        attr = entity.attrs.get()
+        for referral_ids, before, after in [
+            ([new_ref.id], [old_ref.name], [new_ref.name]),
+            ([], [new_ref.name], []),
+        ]:
+            with self.subTest(referral_ids=referral_ids):
+                old_snapshots = attr.history.count()
+                old_ids = set(History.objects.values_list("id", flat=True))
+                resp = self.client.put(
+                    f"/entity/api/v2/{entity.id}/",
+                    json.dumps({"attrs": [{"id": attr.id, "referral": referral_ids}]}),
+                    "application/json",
+                )
+                self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+                self.assertEqual(attr.history.count(), old_snapshots + 1)
+                self.assertEqual(
+                    History.objects.exclude(id__in=old_ids).filter(is_detail=True).count(), 1
+                )
+                resp = self.client.get(f"/entity/api/v2/{entity.id}/histories/")
+                latest = next(
+                    h for h in resp.json()["results"] if h["operation"] == History.MOD_ATTR
+                )
+                self.assertEqual(
+                    latest["changes"],
+                    [
+                        {
+                            "action": "update",
+                            "target": "referral",
+                            "before": before,
+                            "after": after,
+                        },
+                    ],
+                )
+
+    @mock.patch(
+        "entity.tasks.create_entity_v2.delay", mock.Mock(side_effect=tasks.create_entity_v2)
+    )
+    @mock.patch("entity.tasks.edit_entity_v2.delay", mock.Mock(side_effect=tasks.edit_entity_v2))
+    def test_empty_parent_history_is_hidden_before_pagination(self):
+        entity = self._create_entity_via_api(
+            "server",
+            attrs=[
+                {"name": "hostname", "type": AttrType.STRING},
+            ],
+        )
+        attr = entity.attrs.get()
+        for note in ["first change", "second change"]:
+            resp = self.client.put(
+                f"/entity/api/v2/{entity.id}/",
+                json.dumps({"attrs": [{"id": attr.id, "note": note}]}),
+                "application/json",
+            )
+            self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        parents = list(History.objects.filter(target_obj=entity, operation=History.MOD_ENTITY))
+        self.assertEqual(len(parents), 2)
+        self.assertTrue(all(parent.details.count() == 1 for parent in parents))
+
+        url = f"/entity/api/v2/{entity.id}/histories/"
+        data = self.client.get(url + "?limit=2").json()
+        self.assertEqual(data["count"], 4)
+        self.assertEqual(len(data["results"]), 2)
+        self.assertTrue(all(h["operation"] == History.MOD_ATTR for h in data["results"]))
+        remaining = self.client.get(url + "?limit=2&offset=2").json()
+        self.assertEqual(remaining["count"], 4)
+        self.assertCountEqual(
+            [h["operation"] for h in remaining["results"]], [History.ADD_ENTITY, History.ADD_ATTR]
+        )
+        self.assertIsNone(remaining["next"])
+        # Filtering the list must preserve both parent records and their details.
+        self.assertEqual(History.objects.filter(id__in=[p.id for p in parents]).count(), 2)
+
+    @mock.patch(
+        "entity.tasks.create_entity_v2.delay", mock.Mock(side_effect=tasks.create_entity_v2)
+    )
+    @mock.patch("entity.tasks.edit_entity_v2.delay", mock.Mock(side_effect=tasks.edit_entity_v2))
+    def test_empty_save_after_rename_does_not_repeat_previous_change(self):
+        entity = self._create_entity_via_api("old-name")
+        for payload in [{"name": "new-name"}, {"name": "new-name"}]:
+            resp = self.client.put(
+                f"/entity/api/v2/{entity.id}/", json.dumps(payload), "application/json"
+            )
+            self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        resp = self.client.get(f"/entity/api/v2/{entity.id}/histories/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        data = resp.json()
+        self.assertEqual(data["count"], 2)
+        changes = [h for h in data["results"] if h["operation"] == History.MOD_ENTITY]
+        self.assertEqual(len(changes), 1)
+        self.assertIn(
+            {"action": "update", "target": "name", "before": "old-name", "after": "new-name"},
+            changes[0]["changes"],
+        )
+        self.assertEqual(
+            History.objects.filter(target_obj=entity, operation=History.MOD_ENTITY).count(), 2
+        )
+
+    def test_empty_create_and_delete_history_are_preserved(self):
+        entity = Entity.objects.create(name="server", created_user=self.user)
+        entity.history.all().delete()
+        self.user.seth_entity_add(entity)
+        self.user.seth_entity_mod(entity)
+        self.user.seth_entity_del(entity)
+        resp = self.client.get(f"/entity/api/v2/{entity.id}/histories/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.json()["count"], 2)
+        self.assertCountEqual(
+            [h["operation"] for h in resp.json()["results"]],
+            [History.ADD_ENTITY, History.DEL_ENTITY],
+        )
+
+    def test_added_attribute_history_includes_referral_names(self):
+        entity = Entity.objects.create(name="server", created_user=self.user)
+        referred = Entity.objects.create(name="network", created_user=self.user)
+        attr = EntityAttr.objects.create(
+            name="connected-network",
+            type=AttrType.OBJECT,
+            parent_entity=entity,
+            created_user=self.user,
+        )
+        attr.referral.add(referred)
+        self.user.seth_entity_add(entity).add_attr(attr)
+
+        resp = self.client.get(f"/entity/api/v2/{entity.id}/histories/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        histories = [h for h in resp.json()["results"] if h["operation"] == History.ADD_ATTR]
+        self.assertEqual(len(histories), 1)
+        self.assertEqual(histories[0]["target_obj"], "connected-network")
+        self.assertIn(
+            {"action": "create", "target": "referral", "before": None, "after": ["network"]},
+            histories[0]["changes"],
+        )
+
+    def test_referral_history_displays_names(self):
+        entity = Entity.objects.create(name="server", created_user=self.user)
+        old_model = Entity.objects.create(name="old-model", created_user=self.user)
+        new_model = Entity.objects.create(name="new-model", created_user=self.user)
+        attr = EntityAttr.objects.create(
+            name="related-object",
+            type=AttrType.OBJECT,
+            parent_entity=entity,
+            created_user=self.user,
+        )
+        other_attr = EntityAttr.objects.create(
+            name="related-attribute",
+            type=AttrType.STRING,
+            parent_entity=entity,
+            created_user=self.user,
+        )
+        item = Entry.objects.create(name="related-item", schema=new_model, created_user=self.user)
+        attr.referral.add(old_model)
+        attr.referral_clear()
+        attr.referral.add(new_model, other_attr, item)
+        self.user.seth_entity_mod(entity).mod_attr(attr)
+
+        # Soft deletion must preserve a readable name in existing history.
+        old_model.delete()
+        resp = self.client.get(f"/entity/api/v2/{entity.id}/histories/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        changes = [
+            change
+            for history in resp.json()["results"]
+            for change in history["changes"]
+            if change["target"] == "referral"
+        ]
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0]["before"], ["old-model"])
+        self.assertCountEqual(
+            changes[0]["after"], ["new-model", "related-attribute", "related-item"]
+        )
+
+    def test_referral_history_displays_empty_list_after_clear(self):
+        entity = Entity.objects.create(name="server", created_user=self.user)
+        referred = Entity.objects.create(name="network", created_user=self.user)
+        attr = EntityAttr.objects.create(
+            name="network", type=AttrType.OBJECT, parent_entity=entity, created_user=self.user
+        )
+        attr.referral.add(referred)
+        attr.referral.clear()
+        self.user.seth_entity_mod(entity).mod_attr(attr)
+
+        resp = self.client.get(f"/entity/api/v2/{entity.id}/histories/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        changes = [
+            change
+            for history in resp.json()["results"]
+            for change in history["changes"]
+            if change["target"] == "referral"
+        ]
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0]["before"], ["network"])
+        self.assertEqual(changes[0]["after"], [])
 
     @mock.patch(
         "entity.tasks.create_entity_v2.delay", mock.Mock(side_effect=tasks.create_entity_v2)
@@ -4706,8 +5435,8 @@ class ReadonlyUserPermissionTest(AironeViewTest):
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_import_entity_is_forbidden_for_readonly_user(self):
-        resp = self.client.post(
-            "/entity/api/v2/import", b"Entity: []", content_type="application/yaml"
+        resp = post_import(
+            self, "/entity/api/v2/import", b"Entity: []", content_type="application/yaml"
         )
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
@@ -4718,3 +5447,94 @@ class ReadonlyUserPermissionTest(AironeViewTest):
             content_type="application/yaml",
         )
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class EntityDiffAPITest(AironeViewTest):
+    def setUp(self):
+        super().setUp()
+        self.user = self.guest_login()
+        self.entity = self.create_entity(
+            self.user,
+            "diff-entity",
+            attrs=[
+                {"name": "str", "type": AttrType.STRING},
+                {"name": "other", "type": AttrType.STRING},
+            ],
+        )
+
+    def _set_value(self, entry, value, at, attr_name="str"):
+        attr = entry.attrs.get(schema__name=attr_name)
+        attr.add_value(self.user, value)
+        AttributeValue.objects.filter(parent_attr=attr, is_latest=True).update(created_time=at)
+
+    def test_diff(self):
+        t = timezone.now()
+        t0, t1 = t - datetime.timedelta(days=2), t - datetime.timedelta(days=1)
+        changed = self.add_entry(self.user, "changed", self.entity)
+        same = self.add_entry(self.user, "same", self.entity)
+        empty = self.add_entry(self.user, "empty", self.entity)
+        self._set_value(changed, "a", t0 - datetime.timedelta(hours=1))
+        self._set_value(changed, "b", t0 + datetime.timedelta(hours=1))
+        self._set_value(same, "x", t0 - datetime.timedelta(hours=1))
+        self._set_value(empty, "", t0 + datetime.timedelta(hours=1))
+
+        resp = self.client.get(
+            "/entity/api/v2/diff",
+            {"model": "diff-entity", "attr": "str", "t0": t0.isoformat(), "t1": t1.isoformat()},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["count"], 1)
+        item = resp.json()["items"][0]
+        self.assertEqual(item["id"], changed.id)
+        self.assertEqual(item["name"], "changed")
+        self.assertEqual(len(item["attrs"]), 1)
+        attribute = item["attrs"][0]
+        self.assertEqual(attribute["name"], "str")
+        self.assertEqual(attribute["type"], AttrType.STRING)
+        self.assertEqual(attribute["value_t0"], "a")
+        self.assertEqual(attribute["value_t1"], "b")
+
+    def test_diff_multiple_attrs(self):
+        t = timezone.now()
+        t0, t1 = t - datetime.timedelta(days=2), t - datetime.timedelta(days=1)
+        both = self.add_entry(self.user, "both", self.entity)
+        only_other = self.add_entry(self.user, "only_other", self.entity)
+        same = self.add_entry(self.user, "same", self.entity)
+        empty = self.add_entry(self.user, "empty", self.entity)
+        before, after = t0 - datetime.timedelta(hours=1), t0 + datetime.timedelta(hours=1)
+        for entry in (both, only_other):
+            self._set_value(entry, "a", before, "other")
+            self._set_value(entry, "b", after, "other")
+        self._set_value(both, "a", before)
+        self._set_value(both, "b", after)
+        self._set_value(only_other, "", after)
+        self._set_value(same, "x", before)
+        self._set_value(empty, "", after)
+
+        resp = self.client.get(
+            "/entity/api/v2/diff",
+            {
+                "model": "diff-entity",
+                "attr": ["str", "other"],
+                "t0": t0.isoformat(),
+                "t1": t1.isoformat(),
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["count"], 2)
+        attrs_by_entry = {
+            item["name"]: sorted(a["name"] for a in item["attrs"]) for item in resp.json()["items"]
+        }
+        self.assertEqual(attrs_by_entry, {"both": ["other", "str"], "only_other": ["other"]})
+
+    def test_diff_invalid_params(self):
+        params = {"model": "nothing", "attr": "str", "t0": "2024-01-01", "t1": "2024-01-02"}
+        self.assertEqual(self.client.get("/entity/api/v2/diff", params).status_code, 404)
+        params["model"] = "diff-entity"
+        params["attr"] = "nothing"
+        self.assertEqual(self.client.get("/entity/api/v2/diff", params).status_code, 404)
+        params["attr"] = ["str", "nothing"]
+        self.assertEqual(self.client.get("/entity/api/v2/diff", params).status_code, 404)
+        params["attr"] = "str"
+        del params["t1"]
+        self.assertEqual(self.client.get("/entity/api/v2/diff", params).status_code, 400)

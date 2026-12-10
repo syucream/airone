@@ -65,8 +65,10 @@ exports[`should match snapshot 1`] = `
                       class="MuiBox-root css-162tvoi"
                     >
                       <a
+                        aria-label="Entity1"
                         class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
                         data-discover="true"
+                        data-mui-internal-clone-element="true"
                         href="/ui/entities/1/entries"
                       >
                         Entity1
@@ -94,7 +96,9 @@ exports[`should match snapshot 1`] = `
                     class="MuiBreadcrumbs-li"
                   >
                     <p
+                      aria-label="エイリアス設定"
                       class="MuiTypography-root MuiTypography-body1 css-1bgbmvw-MuiTypography-root"
+                      data-mui-internal-clone-element="true"
                     >
                       エイリアス設定
                     </p>
@@ -193,9 +197,10 @@ exports[`should match snapshot 1`] = `
                 <input
                   aria-invalid="false"
                   class="MuiInputBase-input MuiOutlinedInput-input MuiInputBase-inputAdornedStart css-2u11ia-MuiInputBase-input-MuiOutlinedInput-input"
-                  id="_r_1_"
+                  id="_r_3_"
                   placeholder="アイテムを絞り込む"
                   type="text"
+                  value=""
                 />
                 <fieldset
                   aria-hidden="true"
@@ -345,8 +350,10 @@ exports[`should match snapshot 1`] = `
                     class="MuiBox-root css-162tvoi"
                   >
                     <a
+                      aria-label="Entity1"
                       class="MuiTypography-root MuiTypography-body1 css-1rk5fdy-MuiTypography-root"
                       data-discover="true"
+                      data-mui-internal-clone-element="true"
                       href="/ui/entities/1/entries"
                     >
                       Entity1
@@ -374,7 +381,9 @@ exports[`should match snapshot 1`] = `
                   class="MuiBreadcrumbs-li"
                 >
                   <p
+                    aria-label="エイリアス設定"
                     class="MuiTypography-root MuiTypography-body1 css-1bgbmvw-MuiTypography-root"
+                    data-mui-internal-clone-element="true"
                   >
                     エイリアス設定
                   </p>
@@ -473,9 +482,10 @@ exports[`should match snapshot 1`] = `
               <input
                 aria-invalid="false"
                 class="MuiInputBase-input MuiOutlinedInput-input MuiInputBase-inputAdornedStart css-2u11ia-MuiInputBase-input-MuiOutlinedInput-input"
-                id="_r_1_"
+                id="_r_3_"
                 placeholder="アイテムを絞り込む"
                 type="text"
+                value=""
               />
               <fieldset
                 aria-hidden="true"

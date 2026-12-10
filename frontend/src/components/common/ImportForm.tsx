@@ -1,15 +1,18 @@
 import {
+  Alert,
+  AlertTitle,
   Box,
   Button,
   CircularProgress,
   Input,
+  Link,
   Typography,
 } from "@mui/material";
 import Encoding from "encoding-japanese";
 import { useSnackbar } from "notistack";
 import { ChangeEvent, FC, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router";
 
+import { useTranslation } from "../../hooks/useTranslation";
 import {
   isResponseError,
   toReportableNonFieldErrors,
@@ -19,6 +22,7 @@ import { ImportPreview, ImportPreviewAction } from "./ImportPreview";
 import { ImportPreviewResult } from "./ImportPreviewResult";
 
 import { aironeApiClient } from "repository/AironeApiClient";
+import { jobsPath } from "routes/Routes";
 import { ImportPreviewParam } from "services/Constants";
 import {
   ImportPreviewFailure,
@@ -26,20 +30,26 @@ import {
   waitForImportPreviews,
 } from "services/ImportPreviewJob";
 
+interface ImportAcceptance {
+  jobIds: number[];
+  errors: string[];
+}
+
 interface Props {
   /** Receives the preview the user approved, when they previewed at all. */
   handleImport: (
     data: string | ArrayBuffer,
     previewJobIds: number[],
-  ) => Promise<void>;
+  ) => Promise<void | ImportAcceptance>;
   handleCancel?: () => void;
   /**
    * When given, the user can review what the file would change before importing
-   * it. The callback starts the preview jobs and returns their ids; this form
-   * waits for all of them. Previewing stays optional -- importing directly is
-   * always one click away, for users in a hurry or files not worth the wait.
+   * it. The callback returns the started job IDs and any rejection reasons.
+   * The form polls the started jobs.
    */
-  handlePreview?: (data: string | ArrayBuffer) => Promise<number[]>;
+  handlePreview?: (
+    data: string | ArrayBuffer,
+  ) => Promise<number[] | ImportAcceptance>;
 }
 
 // The file is read once and decoded in place. Reading it again through a
@@ -60,9 +70,13 @@ export const ImportForm: FC<Props> = ({
   handleCancel,
   handlePreview,
 }) => {
-  const navigate = useNavigate();
+  const { t } = useTranslation();
   const [file, setFile] = useState<File>();
   const [errorMessage, setErrorMessage] = useState<string>("");
+  const [partial, setPartial] = useState<
+    ImportAcceptance & { stage: "preview" | "import" }
+  >();
+  const importSubmitted = partial?.stage === "import";
   const [preview, setPreview] = useState<ImportPreview>();
   // A ref, not state: the cancel button is on screen before the jobs have been
   // started, and it has to reach the ids the moment they exist.
@@ -86,6 +100,7 @@ export const ImportForm: FC<Props> = ({
 
   const onChange = (event: ChangeEvent<HTMLInputElement>) => {
     event.target.files && setFile(event.target.files[0]);
+    setPartial(undefined);
     setPreview(undefined);
     previewJobIds.current = [];
     setActions([]);
@@ -100,8 +115,8 @@ export const ImportForm: FC<Props> = ({
     }
     if (e instanceof Error && isResponseError(e)) {
       if (e.response.status === 403) {
-        setErrorMessage("この操作を行う権限がありません。");
-        enqueueSnackbar("この操作を行う権限がありません。", {
+        setErrorMessage(t("importForm.permissionDenied"));
+        enqueueSnackbar(t("importForm.permissionDenied"), {
           variant: "error",
         });
         return;
@@ -122,9 +137,17 @@ export const ImportForm: FC<Props> = ({
     }
 
     setProcessing(true);
-    setProgress("変更内容を確認しています...");
+    setPartial(undefined);
+    setErrorMessage("");
+    setProgress(t("importForm.checkingChanges"));
     try {
-      const jobIds = await handlePreview(await readFileAsText(file));
+      const result = await handlePreview(await readFileAsText(file));
+      const { jobIds, errors } = Array.isArray(result)
+        ? { jobIds: result, errors: [] }
+        : result;
+      setPartial(
+        errors.length ? { stage: "preview", jobIds, errors } : undefined,
+      );
       previewJobIds.current = jobIds;
       setPreview(
         await waitForImportPreviews(jobIds, {
@@ -135,7 +158,8 @@ export const ImportForm: FC<Props> = ({
       setErrorMessage("");
     } catch (e) {
       setPreview(undefined);
-      await reportError(e, "変更内容の確認に失敗しました");
+      previewJobIds.current = [];
+      await reportError(e, t("importForm.previewFailed"));
     } finally {
       setProcessing(false);
       setProgress(undefined);
@@ -160,7 +184,7 @@ export const ImportForm: FC<Props> = ({
           : page,
       );
     } catch (e) {
-      await reportError(e, "変更内容の読み込みに失敗しました");
+      await reportError(e, t("importForm.loadPageFailed"));
     } finally {
       setProcessing(false);
     }
@@ -186,7 +210,7 @@ export const ImportForm: FC<Props> = ({
         ),
       );
     } catch (e) {
-      await reportError(e, "変更内容のダウンロードに失敗しました");
+      await reportError(e, t("importForm.downloadPreviewFailed"));
     }
   };
 
@@ -209,10 +233,20 @@ export const ImportForm: FC<Props> = ({
 
     setProcessing(true);
     try {
-      await handleImport(await readFileAsText(file), previewJobIds.current);
-      navigate(0);
+      const result = await handleImport(
+        await readFileAsText(file),
+        previewJobIds.current,
+      );
+      if (result && result.errors.length > 0) {
+        setPreview(undefined);
+        setErrorMessage("");
+        setPartial({ ...result, stage: "import" });
+        return;
+      }
+      sessionStorage.setItem("role-import-success", "1");
+      window.location.reload();
     } catch (e) {
-      await reportError(e, "ファイルのアップロードに失敗しました");
+      await reportError(e, t("notification.uploadFailed"));
     } finally {
       setProcessing(false);
     }
@@ -220,7 +254,12 @@ export const ImportForm: FC<Props> = ({
 
   return (
     <Box display="flex" flexDirection="column">
-      <Input type="file" onChange={onChange} data-testid="upload-import-file" />
+      <Input
+        type="file"
+        disabled={processing}
+        onChange={onChange}
+        data-testid="upload-import-file"
+      />
 
       {processing && progress != null && (
         <Box display="flex" alignItems="center" gap="8px" my="12px">
@@ -232,9 +271,46 @@ export const ImportForm: FC<Props> = ({
             onClick={onCancelPreview}
             data-testid="cancel-import-preview"
           >
-            中止
+            {t("importForm.cancelPreview")}
           </Button>
         </Box>
+      )}
+
+      {partial && (
+        <Alert severity="warning" sx={{ my: 1 }}>
+          <AlertTitle>
+            {t(
+              importSubmitted
+                ? "importForm.partialImport"
+                : "importForm.partialPreview",
+            )}
+          </AlertTitle>
+          {importSubmitted && (
+            <>
+              {t("importForm.acceptedJobs")}
+              <ul>
+                {partial.jobIds.map((id) => (
+                  <li key={id}>
+                    <Link
+                      href={`${jobsPath()}?job_id=${id}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {t("job.list.jobId")} {id}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {t("importForm.rejectedModels")}
+          <ul>
+            {partial.errors.map((reason, index) => (
+              <li key={index}>{reason}</li>
+            ))}
+          </ul>
+          {importSubmitted && t("importForm.retryRejected")}
+        </Alert>
       )}
 
       {preview && (
@@ -252,7 +328,7 @@ export const ImportForm: FC<Props> = ({
         {errorMessage}
       </Typography>
       <Box display="flex" justifyContent="flex-end">
-        {handlePreview != null && preview == null && (
+        {handlePreview != null && preview == null && !importSubmitted && (
           <Button
             variant="outlined"
             color="secondary"
@@ -261,18 +337,18 @@ export const ImportForm: FC<Props> = ({
             sx={{ m: "4px" }}
             data-testid="preview-import-file"
           >
-            変更内容を確認
+            {t("importForm.previewButton")}
           </Button>
         )}
         <Button
           type="submit"
           variant="contained"
           color="secondary"
-          disabled={processing}
+          disabled={!file || processing || importSubmitted}
           onClick={onImport}
           sx={{ m: "4px" }}
         >
-          インポート
+          {t("common.import")}
         </Button>
         <Button
           variant="contained"
@@ -280,7 +356,7 @@ export const ImportForm: FC<Props> = ({
           onClick={handleCancel}
           sx={{ m: "4px" }}
         >
-          キャンセル
+          {t(importSubmitted ? "common.close" : "common.cancel")}
         </Button>
       </Box>
     </Box>

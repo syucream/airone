@@ -2,6 +2,7 @@ import codecs
 import importlib
 import json
 import urllib.parse
+from datetime import datetime
 from io import StringIO
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, cast
 from urllib.parse import quote
@@ -137,6 +138,9 @@ def http_file_upload(func: Callable[..., HttpResponse]) -> Callable[..., HttpRes
         if request.method != "POST":
             return HttpResponse("Invalid HTTP method is specified", status=400)
 
+        if not request.user.is_authenticated:
+            return HttpResponse("You have to login to execute this operation", status=401)
+
         kwargs["context"] = get_uploaded_file_content(request)
         if not kwargs["context"]:
             return HttpResponse("Uploaded file is invalid", status=400)
@@ -271,3 +275,9 @@ def _is_valid(params: Dict[str, Any], meta_info: List[Dict[str, Any]]) -> bool:
                 return False
 
     return True
+
+
+def timestamped_filename(name: str) -> str:
+    timestamp = datetime.now().strftime("%Y_%m_%d_%H_%M")
+    stem, extension = name.rsplit(".", 1)
+    return f"{stem}_{timestamp}.{extension}"

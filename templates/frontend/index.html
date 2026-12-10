@@ -4,6 +4,7 @@
     <!-- custom script head -->
     {% include 'custom_view/custom_script_head.html' %}
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link
       rel="stylesheet"
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;700&display=swap"
@@ -41,8 +42,10 @@
           headerColor: {% if airone.HEADER_COLOR %}"{{ airone.HEADER_COLOR|safe }}"{% else %}null{% endif %},
           flags: {
               webhook: {{ airone_flags.WEBHOOK|yesno:"true,false" }},
+              helpIcon: {{ airone_flags.HELP_ICON|yesno:"true,false" }},
           },
           frontendPluginEntityOverrides: {{ airone.FRONTEND_PLUGIN_ENTITY_OVERRIDES|safe }},
+          bulkReadonlyEntityIds: [{{ bulk_readonly_entity_ids|join:", " }}],
       };
     </script>
     <script src="/static/js/ui.js"></script>

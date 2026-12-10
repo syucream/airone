@@ -7,7 +7,15 @@ module.exports = {
   },
   output: {
     filename: "ui.js",
+    // Resolve lazy routes beside ui.js, including when static files use a CDN.
+    chunkFilename: "[id].[contenthash:12].ui.js",
+    publicPath: "auto",
     path: path.resolve('static/js')
+  },
+  optimization: {
+    // Templates load only ui.js. Keep shared initial code in that entry while
+    // deduplicating dependencies shared by lazily loaded routes.
+    splitChunks: { chunks: "async" },
   },
   resolve: {
     extensions: [".webpack.js", ".web.js", ".ts", ".tsx", ".js"],
@@ -21,14 +29,6 @@ module.exports = {
       {
         test: /\.tsx?$/,
         exclude: /node_modules/,
-        loader: 'ts-loader',
-        options: {
-          transpileOnly: true,
-        }
-      },
-      {
-        test: /\.ts$/,
-        include: /node_modules\/@dmm-com\/airone-apiclient-typescript-fetch/,
         loader: 'ts-loader',
         options: {
           transpileOnly: true,
@@ -54,5 +54,7 @@ module.exports = {
     ]
   },
   ignoreWarnings: [/Failed to parse source map/],
-  plugins: [new ForkTsCheckerWebpackPlugin()]
+  plugins: [
+    new ForkTsCheckerWebpackPlugin(),
+  ]
 };

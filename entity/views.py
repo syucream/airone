@@ -125,7 +125,7 @@ def edit(request: HttpRequest, entity_id: int) -> HttpResponse:
         {
             "name": "name",
             "type": str,
-            "checker": lambda x: (x["name"] and len(x["name"]) <= _ENTITY_NAME_MAX_LENGTH),
+            "checker": lambda x: x["name"] and len(x["name"]) <= _ENTITY_NAME_MAX_LENGTH,
         },
         {"name": "note", "type": str},
         {"name": "is_toplevel", "type": bool},
@@ -145,16 +145,14 @@ def edit(request: HttpRequest, entity_id: int) -> HttpResponse:
                 {
                     "name": "type",
                     "type": str,
-                    "checker": lambda x: (
-                        any([y == int(x["type"]) for y in AttrTypeValue.values()])
-                    ),
+                    "checker": lambda x: any([y == int(x["type"]) for y in AttrTypeValue.values()]),
                 },
                 {"name": "is_mandatory", "type": bool},
                 {"name": "is_delete_in_chain", "type": bool},
                 {
                     "name": "row_index",
                     "type": str,
-                    "checker": lambda x: (re.match(r"^[0-9]*$", x["row_index"])),
+                    "checker": lambda x: re.match(r"^[0-9]*$", x["row_index"]),
                 },
             ],
         },
@@ -178,6 +176,30 @@ def do_edit(request: HttpRequest, entity_id: int, recv_data: dict[str, Any]) -> 
 
         if any([not Entity.objects.filter(id=x).exists() for x in attr["ref_ids"]]):
             return HttpResponse("Specified referral is invalid", status=400)
+
+    owned_attr_ids = set(entity.attrs.filter(is_active=True).values_list("id", flat=True))
+    seen_attr_ids: set[int] = set()
+    for attr in recv_data["attrs"]:
+        attr_id = attr.get("id")
+        if attr_id is None:
+            continue
+        if attr_id == "":
+            attr["id"] = None
+            continue
+
+        if isinstance(attr_id, str) and attr_id.isdecimal():
+            try:
+                attr_id = int(attr_id)
+            except ValueError:
+                return HttpResponse("Specified attribute id is invalid", status=400)
+        if type(attr_id) is not int:
+            return HttpResponse("Specified attribute id is invalid", status=400)
+
+        if attr_id not in owned_attr_ids:
+            return HttpResponse("Specified attribute does not belong to this Entity", status=400)
+        if attr_id in seen_attr_ids:
+            return HttpResponse("Duplicated attribute ids are not allowed", status=400)
+        seen_attr_ids.add(attr_id)
 
     # duplication checks
     counter = collections.Counter(
@@ -229,7 +251,7 @@ def do_edit(request: HttpRequest, entity_id: int, recv_data: dict[str, Any]) -> 
         {
             "name": "name",
             "type": str,
-            "checker": lambda x: (x["name"] and len(x["name"]) <= _ENTITY_NAME_MAX_LENGTH),
+            "checker": lambda x: x["name"] and len(x["name"]) <= _ENTITY_NAME_MAX_LENGTH,
         },
         {"name": "note", "type": str},
         {"name": "is_toplevel", "type": bool},
@@ -249,16 +271,14 @@ def do_edit(request: HttpRequest, entity_id: int, recv_data: dict[str, Any]) -> 
                 {
                     "name": "type",
                     "type": str,
-                    "checker": lambda x: (
-                        any([y == int(x["type"]) for y in AttrTypeValue.values()])
-                    ),
+                    "checker": lambda x: any([y == int(x["type"]) for y in AttrTypeValue.values()]),
                 },
                 {"name": "is_mandatory", "type": bool},
                 {"name": "is_delete_in_chain", "type": bool},
                 {
                     "name": "row_index",
                     "type": str,
-                    "checker": lambda x: (re.match(r"^[0-9]*$", x["row_index"])),
+                    "checker": lambda x: re.match(r"^[0-9]*$", x["row_index"]),
                 },
             ],
         },
@@ -405,11 +425,11 @@ def do_delete(request: HttpRequest, entity_id: int, recv_data: dict[str, Any]) -
 
 @http_get
 def history(request: HttpRequest, entity_id: int) -> HttpResponse:
-    if not Entity.objects.filter(id=entity_id).exists():
-        return HttpResponse("Failed to get entity of specified id", status=400)
-
-    # entity to be editted is given by url
-    entity = Entity.objects.get(id=entity_id)
+    user = cast(User, request.user)
+    entity, error = get_obj_with_check_perm(user, Entity, entity_id, ACLType.Readable)
+    if entity is None:
+        assert error is not None
+        return error
 
     context = {
         "entity": entity,

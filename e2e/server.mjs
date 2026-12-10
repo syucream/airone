@@ -48,9 +48,11 @@ const attrs = [
   makeAttr(11, 0, "hostname", 2),
   makeAttr(12, 1, "primary_switch", 1, {
     referral: [refSwitch],
+    defaultValue: 20,
   }),
   makeAttr(13, 2, "backup_switches", 1025, {
     referral: [refSwitch],
+    defaultValue: [21, 20],
   }),
   makeAttr(14, 3, "named_switch", 2049, {
     referral: [refSwitch],
@@ -96,6 +98,61 @@ const switchValue = (id, name) => ({
   name,
   schema: refSwitch,
 });
+
+const triggerAttr = (id, name, type) => ({ id, name, type });
+
+const triggerFixture = {
+  id: 1,
+  entity: { id: 1, name: "Server", permission: ACL_FULL },
+  conditions: [
+    {
+      id: 1,
+      attr: triggerAttr(11, "hostname", 2),
+      str_cond: "web",
+      ref_cond: null,
+      bool_cond: false,
+      is_unmatch: false,
+    },
+    {
+      id: 2,
+      attr: triggerAttr(13, "backup_switches", 1025),
+      str_cond: null,
+      ref_cond: switchValue(21, "switch-backup-01"),
+      bool_cond: false,
+      is_unmatch: false,
+    },
+    {
+      id: 3,
+      attr: triggerAttr(17, "is_virtual", 8),
+      str_cond: null,
+      ref_cond: null,
+      bool_cond: true,
+      is_unmatch: false,
+    },
+  ],
+  actions: [
+    {
+      id: 1,
+      attr: triggerAttr(11, "hostname", 2),
+      values: [
+        { id: 1, str_cond: "triggered", ref_cond: null, bool_cond: null },
+      ],
+    },
+    {
+      id: 2,
+      attr: triggerAttr(23, "aliases", 1026),
+      values: [
+        { id: 1, str_cond: "alias-a", ref_cond: null, bool_cond: null },
+        { id: 2, str_cond: "alias-b", ref_cond: null, bool_cond: null },
+      ],
+    },
+    {
+      id: 3,
+      attr: triggerAttr(17, "is_virtual", 8),
+      values: [{ id: 1, str_cond: null, ref_cond: null, bool_cond: true }],
+    },
+  ],
+};
 
 const serverEntity = {
   id: 1,
@@ -211,6 +268,21 @@ state.entries.push(entryDetail, {
   name: "db-01",
   attrs: [],
 });
+for (const [id, name] of [
+  [20, "switch-core-01"],
+  [21, "switch-backup-01"],
+  [22, "switch-uplink-01"],
+  [23, "switch-standby-01"],
+]) {
+  state.entries.push({
+    id,
+    name,
+    is_active: true,
+    schema: { ...refSwitch, permission: ACL_FULL },
+    attrs: [],
+    permission: ACL_FULL,
+  });
+}
 
 const initialState = structuredClone(state);
 
@@ -230,6 +302,36 @@ function attrValue(id, type, name, value) {
     value,
   };
 }
+
+const materializeAttrs = (entity, submittedAttrs) =>
+  entity.attrs.flatMap((attr) => {
+    const submitted = submittedAttrs.find(({ id }) => id === attr.id);
+    const value = submitted ? submitted.value : attr.default_value;
+    if (value == null) return [];
+    if (attr.type === 1) {
+      const entry = state.entries.find(({ id }) => id === value);
+      return entry
+        ? [
+            attrValue(attr.id, attr.type, attr.name, {
+              as_object: switchValue(entry.id, entry.name),
+            }),
+          ]
+        : [];
+    }
+    if (attr.type === 1025 && Array.isArray(value)) {
+      return [
+        attrValue(attr.id, attr.type, attr.name, {
+          as_array_object: value.flatMap((id) => {
+            const entry = state.entries.find(
+              (candidate) => candidate.id === id,
+            );
+            return entry ? [switchValue(entry.id, entry.name)] : [];
+          }),
+        }),
+      ];
+    }
+    return [];
+  });
 
 const paginated = (results) => ({
   count: results.length,
@@ -271,8 +373,13 @@ const html = `<!doctype html>
       };
     </script>
   </head>
-  <body>
-    <div id="app"></div>
+  <!-- Mirrors templates/frontend/index.html so layout checks match production. -->
+  <body style="margin: 0px; overflow-y: scroll">
+    <div
+      id="app"
+      class="columns"
+      style="min-height: 100vh; display: flex; flex-direction: column"
+    ></div>
     <script src="/static/js/ui.js"></script>
   </body>
 </html>`;
@@ -313,6 +420,32 @@ const handleApi = async (req, res, parsed) => {
             { id: 2, name: "Switch" },
           ],
           priority: 10,
+          permission: ACL_FULL,
+        },
+        // Extra categories without models so the dashboard grid spans more
+        // than one row, which the responsive layout checks rely on.
+        {
+          id: 2,
+          name: "Network",
+          note: "",
+          models: [],
+          priority: 20,
+          permission: ACL_FULL,
+        },
+        {
+          id: 3,
+          name: "Facilities",
+          note: "",
+          models: [],
+          priority: 30,
+          permission: ACL_FULL,
+        },
+        {
+          id: 4,
+          name: "Long category name used to check text wrapping",
+          note: "",
+          models: [],
+          priority: 40,
           permission: ACL_FULL,
         },
       ]),
@@ -406,7 +539,7 @@ const handleApi = async (req, res, parsed) => {
       name: input.name,
       is_active: true,
       schema: { id: 1, name: "Server", permission: ACL_FULL },
-      attrs: [],
+      attrs: materializeAttrs(serverEntity, input.attrs ?? []),
       submitted_attrs: input.attrs ?? [],
       permission: ACL_FULL,
     };
@@ -451,7 +584,7 @@ const handleApi = async (req, res, parsed) => {
         name: entity?.name ?? "Entity",
         permission: ACL_FULL,
       },
-      attrs: [],
+      attrs: materializeAttrs(entity, input.attrs ?? []),
       permission: ACL_FULL,
     };
     state.entries.push(created);
@@ -484,6 +617,22 @@ const handleApi = async (req, res, parsed) => {
     res.end();
     return true;
   }
+  if (
+    req.method === "GET" &&
+    /^\/entry\/api\/v2\/\d+\/attr_referrals$/.test(pathname)
+  ) {
+    // Candidates for object-typed attributes in the entry form.
+    json(res, 200, {
+      has_restricted_items: false,
+      results: [
+        [20, "switch-core-01"],
+        [21, "switch-backup-01"],
+        [22, "switch-uplink-01"],
+        [23, "switch-standby-01"],
+      ].map(([id, name]) => ({ id, name, display_label: name })),
+    });
+    return true;
+  }
   if (req.method === "GET" && pathname === "/entry/api/v2/1/referral") {
     json(res, 200, paginated([]));
     return true;
@@ -504,7 +653,11 @@ const handleApi = async (req, res, parsed) => {
     return true;
   }
   if (req.method === "GET" && pathname === "/trigger/api/v2") {
-    json(res, 200, paginated([]));
+    json(res, 200, paginated([triggerFixture]));
+    return true;
+  }
+  if (req.method === "GET" && pathname === "/trigger/api/v2/1") {
+    json(res, 200, triggerFixture);
     return true;
   }
   if (req.method === "GET" && pathname === "/job/api/v2/jobs") {
@@ -612,6 +765,21 @@ const handleApi = async (req, res, parsed) => {
       200,
       state.groups.map(({ id, name }) => ({ id, name, children: [] })),
     );
+    return true;
+  }
+  if (req.method === "GET" && pathname === "/entry/api/v2/search") {
+    const query = (parsed.query.query ?? "").toString().toLowerCase();
+    const serverSchema = { id: 1, name: "Server" };
+    const results = [
+      { id: 1, name: "web-01", schema: serverSchema },
+      { id: 101, name: "web-02", schema: serverSchema },
+      {
+        id: 102,
+        name: "web-server-with-a-very-long-hostname-for-layout-checks.example.test",
+        schema: serverSchema,
+      },
+    ].filter(({ name }) => name.toLowerCase().includes(query));
+    json(res, 200, results);
     return true;
   }
   if (req.method === "POST" && pathname === "/entry/api/v2/advanced_search") {

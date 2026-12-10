@@ -8,6 +8,7 @@ from typing import Any
 import environ
 from configurations import Configuration
 from ddtrace import config, patch_all, tracer  # type: ignore[attr-defined]
+from django.core.exceptions import ImproperlyConfigured
 
 from airone.lib import devmode
 
@@ -16,6 +17,32 @@ env.read_env(os.path.join(environ.Path(__file__) - 2, ".env"))
 
 # Lite mode: no MySQL, no Elasticsearch, no RabbitMQ. See airone/lib/devmode.py.
 LITE = devmode.is_lite()
+
+#: Signing key used when AIRONE_SECRET_KEY is unset. It is published in this
+#: repository, so it is only suitable for development, tests and lite mode.
+DEFAULT_SECRET_KEY = "(ch@ngeMe)"
+
+#: SECRET_KEY values that ship with the repository, the documentation or the
+#: Helm chart. Anyone can read them, so signing with one is equivalent to
+#: signing with no key at all and they must never reach production.
+INSECURE_SECRET_KEYS = frozenset({DEFAULT_SECRET_KEY, "changeme"})
+
+
+def ensure_secure_secret_key(secret_key: str | None) -> None:
+    """Reject a missing or published SECRET_KEY.
+
+    Everything Django signs (password-reset tokens and signed cookies among
+    them) is only as secret as this key, so production must not start without a
+    value an attacker cannot guess. The caller decides whether it is a
+    production process; this function only judges the value itself.
+    """
+    if secret_key is None or secret_key.strip() in {"", *INSECURE_SECRET_KEYS}:
+        raise ImproperlyConfigured(
+            "AIRONE_SECRET_KEY is unset or set to a published default. "
+            "Set it to a unique secret value (for example with "
+            "django.core.management.utils.get_random_secret_key) before "
+            "running the Prd configuration."
+        )
 
 
 class Common(Configuration):  # type: ignore[misc]
@@ -26,7 +53,9 @@ class Common(Configuration):  # type: ignore[misc]
     # See https://docs.djangoproject.com/en/1.11/howto/deployment/checklist/
 
     # SECURITY WARNING: keep the secret key used in production secret!
-    SECRET_KEY = env.str("AIRONE_SECRET_KEY", "(ch@ngeMe)")
+    # The Prd configuration refuses to start with the fallback below; see
+    # ensure_secure_secret_key().
+    SECRET_KEY = env.str("AIRONE_SECRET_KEY", DEFAULT_SECRET_KEY)
 
     # Celery settings
     #
@@ -50,7 +79,23 @@ class Common(Configuration):  # type: ignore[misc]
     CELERY_TASK_SERIALIZER = "json"
     CELERY_BROKER_HEARTBEAT = 10
 
-    ALLOWED_HOSTS = ["*"]
+    # Host header validation. Production must set AIRONE_ALLOWED_HOSTS to the
+    # real service hostnames (comma separated); "*" disables Django's Host
+    # header validation entirely. The first concrete hostname also drives the
+    # domain of externally-visible links (see airone.lib.canonical); without
+    # one, password reset emails are only sent for requests to localhost.
+    ALLOWED_HOSTS = env.list("AIRONE_ALLOWED_HOSTS", default=["*"])
+
+    # https://github.com/adamchainz/django-cors-headers
+    # No origins are allowed by default; set AIRONE_CORS_ALLOWED_ORIGINS to a
+    # comma-separated list of origins (e.g. "https://example.com,https://foo.example.com")
+    # to enable cross-origin requests from those hosts.
+    CORS_ALLOWED_ORIGINS = env.list("AIRONE_CORS_ALLOWED_ORIGINS", default=[])
+    CORS_ALLOW_CREDENTIALS = env.bool("AIRONE_CORS_ALLOW_CREDENTIALS", False)
+    CORS_ALLOW_METHODS = env.list(
+        "AIRONE_CORS_ALLOW_METHODS",
+        default=["DELETE", "GET", "OPTIONS", "PATCH", "POST", "PUT"],
+    )
 
     # Application definition
 
@@ -80,6 +125,7 @@ class Common(Configuration):  # type: ignore[misc]
         "rest_framework.authtoken",
         "drf_spectacular",
         "django_filters",
+        "corsheaders",
         "social_django",
         "simple_history",
         "storages",
@@ -103,8 +149,11 @@ class Common(Configuration):  # type: ignore[misc]
             INSTALLED_APPS.insert(job_index, plugin_module)
             job_index += 1  # Keep job at the same relative position
 
+    IFRAME_ALLOWED_ORIGINS = env.list("AIRONE_IFRAME_ALLOWED_ORIGINS", default=[])
+
     MIDDLEWARE = [
         "django.middleware.security.SecurityMiddleware",
+        "corsheaders.middleware.CorsMiddleware",
         "whitenoise.middleware.WhiteNoiseMiddleware",
         "airone.middleware.log.LoggingRequestMiddleware",
         "django.contrib.sessions.middleware.SessionMiddleware",
@@ -112,6 +161,8 @@ class Common(Configuration):  # type: ignore[misc]
         "django.middleware.csrf.CsrfViewMiddleware",
         "django.contrib.auth.middleware.AuthenticationMiddleware",
         "django.contrib.messages.middleware.MessageMiddleware",
+        # Responses run in reverse order: adjust framing after the default protection.
+        "airone.middleware.iframe.IframePolicyMiddleware",
         "django.middleware.clickjacking.XFrameOptionsMiddleware",
         "social_django.middleware.SocialAuthExceptionMiddleware",
         "airone.lib.multidb.AironePinningRouterMiddleware",
@@ -132,7 +183,10 @@ class Common(Configuration):  # type: ignore[misc]
     TEMPLATES = [
         {
             "BACKEND": "django.template.backends.django.DjangoTemplates",
-            "DIRS": [PROJECT_PATH + "/../templates/", PROJECT_PATH + "/../custom_view/templates/"],
+            "DIRS": [
+                PROJECT_PATH + "/../custom_view/templates/",
+                PROJECT_PATH + "/../templates/",
+            ],
             "APP_DIRS": True,
             "OPTIONS": {
                 "context_processors": [
@@ -159,6 +213,9 @@ class Common(Configuration):  # type: ignore[misc]
     # The lite dev server speaks plain HTTP on localhost; leaving this on would
     # make the browser drop the session cookie and every login silently fail.
     SESSION_COOKIE_SECURE = env.bool("AIRONE_SSL_ENABLE", not LITE)
+
+    # Set AIRONE_SESSION_COOKIE_SAMESITE to Lax, Strict, or the string None.
+    SESSION_COOKIE_SAMESITE = env.str("AIRONE_SESSION_COOKIE_SAMESITE", "Lax")
 
     # https://docs.djangoproject.com/en/3.2/ref/middleware/#http-strict-transport-security
     SECURE_HSTS_PRELOAD = True
@@ -355,6 +412,7 @@ class Common(Configuration):  # type: ignore[misc]
     # flags to enable/disable AirOne core features
     AIRONE_FLAGS: dict[str, bool] = {
         "WEBHOOK": env.bool("AIRONE_FLAGS_WEBHOOK", True),
+        "HELP_ICON": env.bool("AIRONE_HELP_ICON", False),
     }
 
     try:
@@ -382,12 +440,13 @@ class Common(Configuration):  # type: ignore[misc]
             # do nothing and use 'unknown' as version when git does not exists
             logging.getLogger(__name__).warning("git command not found.")
 
+    _es_default_index = "airone-%s" % devmode.namespace() if LITE else "airone"
     ES_CONFIG = env.search_url(
         "AIRONE_ELASTICSEARCH_URL",
-        "elasticsearch://airone:password@localhost:9200/airone-%s" % devmode.namespace()
-        if LITE
-        else "elasticsearch://airone:password@localhost:9200/airone",
+        f"elasticsearch://airone:password@localhost:9200/{_es_default_index}",
     )
+    _es_hosts = env.list("AIRONE_ELASTICSEARCH_HOSTS", default=[])
+    ES_CONFIG["URL"] = _es_hosts or [ES_CONFIG["URL"]]
     ES_CONFIG.update(
         {
             "MAXIMUM_RESULTS_NUM": 500000,
@@ -544,6 +603,10 @@ class Common(Configuration):  # type: ignore[misc]
         ],
         "PAGE_SIZE": 30,
         "EXCEPTION_HANDLER": "airone.lib.drf.custom_exception_handler",
+        # DRF 3.18 switched ListSerializer errors from a positional list to an
+        # index-keyed dict. Keep the list shape that API clients (including the
+        # frontend's indexed-error handling) rely on. Removed in DRF 3.20.
+        "LIST_SERIALIZER_ERRORS_AS_DICT": False,
     }
 
     # Silence rest_framework.W001 warning

@@ -11,12 +11,11 @@ import {
 } from "@testing-library/react";
 import { useForm } from "react-hook-form";
 
-import { schema } from "../../entry/entryForm/EntryFormSchema";
-
 import { AttributesFields, getReorderIndices } from "./AttributesFields";
-import { Schema } from "./EntityFormSchema";
+import { Schema, schema } from "./EntityFormSchema";
 
 import { TestWrapper } from "TestWrapper";
+import i18n from "i18n/config";
 import { AttributeTypes } from "services/Constants";
 
 describe("getReorderIndices", () => {
@@ -125,6 +124,36 @@ describe("AttributesFields", () => {
     expect(screen.getAllByTestId("attr-drag-handle")).toHaveLength(1);
   });
 
+  test("enables auto-naming for date attributes", async () => {
+    renderFields({
+      ...defaultValues,
+      attrs: [
+        {
+          name: "date-attr",
+          type: AttributeTypes.date.type,
+          isMandatory: false,
+          isDeleteInChain: false,
+          isSummarized: false,
+          isWritable: true,
+          referral: [],
+          note: "",
+          nameOrder: "0",
+          namePrefix: "",
+          namePostfix: "",
+          displayAttr: "",
+        },
+      ],
+    });
+
+    await act(async () => {
+      screen
+        .getByRole("button", { name: "1 番目の属性の詳細メニューを開く" })
+        .click();
+    });
+
+    expect(screen.getByRole("button", { name: /自動命名/ })).not.toBeDisabled();
+  });
+
   test("disables the drag handle for a non-writable attribute", () => {
     renderFields({
       ...defaultValues,
@@ -148,5 +177,36 @@ describe("AttributesFields", () => {
 
     const handle = screen.getByTestId("attr-drag-handle");
     expect(handle).toBeDisabled();
+  });
+
+  test("should render in English", async () => {
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+
+    const {
+      result: {
+        current: { control, setValue },
+      },
+    } = renderHook(() =>
+      useForm<Schema>({
+        resolver: zodResolver(schema),
+        mode: "onBlur",
+        defaultValues,
+      }),
+    );
+
+    render(
+      <AttributesFields
+        control={control}
+        setValue={setValue}
+        referralEntities={[]}
+      />,
+      { wrapper: TestWrapper },
+    );
+
+    expect(screen.getByText("Attribute information")).toBeInTheDocument();
+    expect(screen.getByText("Attribute name")).toBeInTheDocument();
+    expect(screen.getByText("Default value")).toBeInTheDocument();
   });
 });
