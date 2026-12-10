@@ -54,6 +54,8 @@ export const entityMessages = defineMessages({
     "entity.form.autoNameEmptyPreview":
       "（自動命名が設定された属性がありません）",
     "entity.form.itemNamePatternLabel": "アイテム名の許可パターン",
+    "entity.form.bulkOperationsLabel": "高度な検索での一括操作",
+    "entity.form.bulkOperationsReadonly": "一括更新・一括削除を禁止する",
     "entity.form.showOnTopPage": "トップページに表示",
     "entity.form.deleteChainExcludeLabel": "関連削除の判定から除外するモデル",
     "entity.form.selectEntityPlaceholder": "モデルを選択",
@@ -67,12 +69,10 @@ export const entityMessages = defineMessages({
     "entity.form.displayAttrPlaceholder": "表示ラベルに使う属性名 (任意)",
     "entity.form.defaultValueAriaLabel": "{{index}} 番目の属性のデフォルト値",
     "entity.form.deleteAttrAriaLabel": "{{index}} 番目の属性を削除",
-    "entity.form.appendAttrAriaLabel": "{{index}} 番目の後に属性を追加",
     "entity.form.attrMenuAriaLabel": "{{index}} 番目の属性の詳細メニューを開く",
     "entity.form.mandatoryAriaLabel": "{{index}} 番目の属性を必須にする",
     "entity.form.deleteInChainAriaLabel":
       "{{index}} 番目の属性を関連削除に連動する",
-    "entity.form.addAttrAriaLabel": "属性を追加",
 
     // Entity form: attribute fields
     "entity.form.attributesTitle": "属性情報",
@@ -149,6 +149,7 @@ export const entityMessages = defineMessages({
     "entity.form.defaultObjectValuePlaceholder": "デフォルトのアイテム",
 
     // Entity history
+    "entity.history.referral": "参照先",
     "entity.history.contentHeader": "内容",
     "entity.history.beforeHeader": "変更前",
     "entity.history.afterHeader": "変更後",
@@ -173,6 +174,17 @@ export const entityMessages = defineMessages({
     "entity.edit.newTitlePrefix": "新規作成",
     "entity.edit.newEntityTitle": "新規モデルの作成",
     "entity.edit.description": "エンティテイティ詳細 / 編集",
+
+    // Repeatable attribute / isolation-rule rows
+    "entity.form.appendAttribute": "属性を追加",
+    "entity.form.insertAttributeBefore": "{{row}}行目の前に属性を追加",
+    "entity.form.appendIsolationRule": "設定を追加",
+    "entity.form.insertIsolationRuleBefore": "{{row}}行目の前に設定を追加",
+    "entity.form.deleteIsolationRule": "{{row}}行目の設定を削除",
+    "entity.form.appendIsolationCondition": "条件を追加",
+    "entity.form.appendIsolationConditionAriaLabel": "設定{{rule}}の条件を追加",
+    "entity.form.insertIsolationConditionBefore": "{{row}}件目の前に条件を追加",
+    "entity.form.deleteIsolationCondition": "{{row}}件目の条件を削除",
   },
   en: {
     // Entity list
@@ -227,6 +239,8 @@ export const entityMessages = defineMessages({
     "entity.form.autoNameEmptyPreview":
       "(No attributes configured for auto-naming)",
     "entity.form.itemNamePatternLabel": "Allowed item name pattern",
+    "entity.form.bulkOperationsLabel": "Bulk operations",
+    "entity.form.bulkOperationsReadonly": "Disable bulk updates and deletions",
     "entity.form.showOnTopPage": "Show on top page",
     "entity.form.deleteChainExcludeLabel":
       "Entities excluded from cascade delete",
@@ -241,12 +255,10 @@ export const entityMessages = defineMessages({
       "Attribute name for the display label (optional)",
     "entity.form.defaultValueAriaLabel": "Default value of attribute {{index}}",
     "entity.form.deleteAttrAriaLabel": "Delete attribute {{index}}",
-    "entity.form.appendAttrAriaLabel": "Add attribute after {{index}}",
     "entity.form.attrMenuAriaLabel": "Open detail menu of attribute {{index}}",
     "entity.form.mandatoryAriaLabel": "Make attribute {{index}} mandatory",
     "entity.form.deleteInChainAriaLabel":
       "Link attribute {{index}} to related deletion",
-    "entity.form.addAttrAriaLabel": "Add attribute",
 
     // Entity form: attribute fields
     "entity.form.attributesTitle": "Attribute information",
@@ -329,6 +341,7 @@ export const entityMessages = defineMessages({
     "entity.form.defaultObjectValuePlaceholder": "Default entry",
 
     // Entity history
+    "entity.history.referral": "References",
     "entity.history.contentHeader": "Content",
     "entity.history.beforeHeader": "Before",
     "entity.history.afterHeader": "After",
@@ -353,5 +366,20 @@ export const entityMessages = defineMessages({
     "entity.edit.newTitlePrefix": "New",
     "entity.edit.newEntityTitle": "Create a new entity",
     "entity.edit.description": "Entity details / edit",
+
+    // Repeatable attribute / isolation-rule rows
+    "entity.form.appendAttribute": "Add attribute",
+    "entity.form.insertAttributeBefore":
+      "Insert an attribute before row {{row}}",
+    "entity.form.appendIsolationRule": "Add setting",
+    "entity.form.insertIsolationRuleBefore":
+      "Insert a setting before row {{row}}",
+    "entity.form.deleteIsolationRule": "Delete setting in row {{row}}",
+    "entity.form.appendIsolationCondition": "Add condition",
+    "entity.form.appendIsolationConditionAriaLabel":
+      "Add a condition to setting {{rule}}",
+    "entity.form.insertIsolationConditionBefore":
+      "Insert a condition before item {{row}}",
+    "entity.form.deleteIsolationCondition": "Delete condition {{row}}",
   },
 });

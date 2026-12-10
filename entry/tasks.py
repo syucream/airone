@@ -34,7 +34,7 @@ from airone.lib.job import (
 from airone.lib.log import Logger
 from airone.lib.types import AttrType
 from common.lib.import_detector import ImportType, wrap_envelope
-from dashboard.tasks import _csv_export
+from dashboard.tasks import _csv_export, iter_csv_records
 from entity.models import Entity, EntityAttr
 from entry.api_v2.serializers import (
     AdvancedSearchJoinAttrInfoList,
@@ -49,7 +49,7 @@ from entry.api_v2.serializers import (
     ExportedEntryAttributeValueObject,
     ReferralEntry,
 )
-from entry.models import Attribute, Entry
+from entry.models import Attribute, AttributeValue, Entry
 from entry.services import (
     AdvancedSearchService,
     EntryImportPreviewService,
@@ -58,9 +58,13 @@ from entry.services import (
 from group.models import Group
 from job.models import Job, JobOperation, JobStatus, JobTarget
 from job.params import (
+    BulkEditChange,
     BulkEditParams,
+    BulkEditRollbackParams,
+    BulkEditRollbackSkip,
     CopyEntryParams,
     CreateEntryV2Params,
+    DeleteEntryV2Params,
     DoCopyEntryParams,
     EmptyParams,
     EntryV2Params,
@@ -624,7 +628,7 @@ def restore_entry(self: Task[Any, Any], job: Job) -> JobStatus:
     # for history record
     entry._history_user = job.user
 
-    entry.restore()
+    entry.restore(user=job.user)
 
     # remove status flag which is set before calling this
     entry.del_status(Entry.STATUS_CREATING)
@@ -965,18 +969,31 @@ def _csv_export_v2(
     values: list[AdvancedSearchResultRecord],
     recv_data: dict[str, Any],
     has_referral: bool,
+    *,
+    split_array_values: bool = True,
 ) -> io.StringIO | None:
     """CSV export for v2. No Entity column; adds sub-attribute columns from join_attrs."""
     output = io.StringIO(newline="")
-    # Use LF as the row terminator to match the LF used when joining array
-    # values; mixing CRLF terminators with bare-LF cell separators makes
-    # editors render the row-terminating CR as a stray ^M control character.
+    # Keep LF row terminators consistent with multiline text values.
     writer = csv.writer(output, lineterminator="\n")
 
     join_attrs = recv_data.get("join_attrs", [])
-    join_attr_col_names = [attr["name"] for jattr in join_attrs for attr in jattr["attrinfo"]]
+    join_attr_columns = [
+        (f"{jattr['name']}.{attr['name']}", attr["name"])
+        for jattr in join_attrs
+        for attr in jattr["attrinfo"]
+    ]
+    columns = [("__entry_name__", "Name")]
+    columns.extend((attr["name"], attr["name"]) for attr in recv_data["attrinfo"])
+    columns.extend(join_attr_columns)
+    requested_order = recv_data.get("column_order")
+    if requested_order:
+        column_by_key = dict(columns)
+        ordered_keys = list(dict.fromkeys(key for key in requested_order if key in column_by_key))
+        ordered_keys.extend(key for key, _ in columns if key not in ordered_keys)
+        columns = [(key, column_by_key[key]) for key in ordered_keys]
 
-    writer.writerow(["Name"] + [x["name"] for x in recv_data["attrinfo"]] + join_attr_col_names)
+    writer.writerow([label for _, label in columns])
 
     def _format_value(value: AdvancedSearchResultRecordAttr) -> str:
         if not value or "value" not in value or value["value"] is None:
@@ -1030,21 +1047,25 @@ def _csv_export_v2(
             case _:
                 return ""
 
-    for index, entry_info in enumerate(values):
+    # Keep each joined item's array values together in its CSV cell.
+    source_attr_names = [attr["name"] for attr in recv_data["attrinfo"]]
+    records = iter_csv_records(values, source_attr_names) if split_array_values else iter(values)
+    for index, entry_info in enumerate(records):
         if index % Job.STATUS_CHECK_FREQUENCY == 0 and job.is_canceled():
             return None
 
-        line_data = [entry_info.entry["name"]]
-
-        for attrinfo in recv_data["attrinfo"]:
-            value = entry_info.attrs.get(attrinfo["name"])
+        line_data = []
+        for column_key, _ in columns:
+            if column_key == "__entry_name__":
+                line_data.append(entry_info.entry["name"])
+                continue
+            joined = entry_info.joined_attrs.get(column_key)
+            if joined is not None:
+                cell_values = map(_format_value, joined["values"])
+                line_data.append("\n".join(filter(None, cell_values)))
+                continue
+            value = entry_info.attrs.get(column_key)
             line_data.append(_format_value(value) if value else "")
-
-        for jattr in join_attrs:
-            for attr in jattr["attrinfo"]:
-                col_key = f"{jattr['name']}.{attr['name']}"
-                value = entry_info.attrs.get(col_key)
-                line_data.append(_format_value(value) if value else "")
 
         writer.writerow(line_data)
 
@@ -1103,12 +1124,17 @@ def export_search_result_v2(self: Any, job: Job) -> tuple[JobStatus, str, ACLBas
         include_referrals=params.get("include_referrals", []),
     )
 
+    is_csv = params["export_style"] == "csv"
+    split_array_values = params.get("split_array_values", True)
+
     # Apply join_attrs in the same way as AdvancedSearchAPI.post() in views.py
     join_attr_objects = AdvancedSearchJoinAttrInfoList.model_validate(join_attrs).root
     resp = AdvancedSearchService.apply_join_attrs(
         user,
         resp,
         join_attr_objects,
+        expand_arrays=not is_csv or split_array_values,
+        pair_array_values=is_csv and split_array_values,
     )
 
     output: io.StringIO | None = None
@@ -1118,10 +1144,10 @@ def export_search_result_v2(self: Any, job: Job) -> tuple[JobStatus, str, ACLBas
         case "csv":
             # Use v2 format (no Entity column, with sub-attribute columns)
             # when join_attrs is specified.
-            if join_attrs:
-                output = _csv_export_v2(job, resp.ret_values, params, has_referral)
-            else:
-                output = _csv_export(job, resp.ret_values, params, has_referral)
+            export_csv = _csv_export_v2 if join_attrs else _csv_export
+            output = export_csv(
+                job, resp.ret_values, params, has_referral, split_array_values=split_array_values
+            )
 
     if output:
         job.set_cache(output.getvalue())
@@ -1253,13 +1279,18 @@ def edit_entry_v2(self: Task[Any, Any], job: Job) -> JobStatus:
 @register_job_task(JobOperation.DELETE_ENTRY_V2)
 @app.task(bind=True)
 @may_schedule_until_job_is_ready
-def delete_entry_v2(self: Task[Any, Any], job: Job) -> JobStatus:
-    job.get_typed_params(EmptyParams)
+def delete_entry_v2(self: Task[Any, Any], job: Job) -> JobStatus | tuple[JobStatus, str, None]:
+    params = job.get_typed_params(DeleteEntryV2Params)
     if job.target is None:
         return JobStatus.ERROR
-    entry: Entry | None = Entry.objects.filter(id=job.target.id, is_active=True).first()
+    entry: Entry | None = (
+        Entry.objects.select_related("schema").filter(id=job.target.id, is_active=True).first()
+    )
     if not entry:
         return JobStatus.ERROR
+
+    if params.is_bulk and entry.schema.bulk_operations_readonly:
+        return JobStatus.ERROR, "Bulk deletion is disabled for this model.", None
 
     # register operation History for deleting entry
     job.user.seth_entry_del(entry)
@@ -1290,9 +1321,15 @@ def bulk_update_entries(
     value = job_params["value"]
     hint_entry = job_params.get("hint_entry")
 
-    target_attr = EntityAttr.objects.filter(id=value["id"], parent_entity_id=params.modelid).first()
+    target_attr = (
+        EntityAttr.objects.select_related("parent_entity")
+        .filter(id=value["id"], parent_entity_id=params.modelid)
+        .first()
+    )
     if target_attr is None:
         return JobStatus.ERROR, "The attribute does not belong to the specified model.", None
+    if target_attr.parent_entity.bulk_operations_readonly:
+        return JobStatus.ERROR, "Bulk updates are disabled for this model.", None
 
     # Selected items are constrained to the user's searchable items in this model.
     # Without an explicit selection, retain the existing filter-based bulk edit.
@@ -1321,37 +1358,156 @@ def bulk_update_entries(
         if selected_ids is None or record.entry["id"] in selected_ids
     ]
     total_count = len(records)
-    for index, record in enumerate(records):
-        job.text = "Now updating... (progress: [%5d/%5d])" % (index + 1, total_count)
-        job.save(update_fields=["text"])
+    # Attribute values written by this job, recorded so that the job can be rolled back.
+    changes: list[BulkEditChange] = []
+    try:
+        for index, record in enumerate(records):
+            job.text = "Now updating... (progress: [%5d/%5d])" % (index + 1, total_count)
+            job.save(update_fields=["text"])
 
-        # abort processing when job is canceled
-        if job.is_canceled():
-            job.status = JobStatus.CANCELED
-            job.save(update_fields=["status"])
-            return None
+            # abort processing when job is canceled
+            if job.is_canceled():
+                job.status = JobStatus.CANCELED
+                job.save(update_fields=["status"])
+                return None
 
-        entry = Entry.objects.get(id=record.entry["id"])
-        updating_data: dict[str, list[Any]] = {"attrs": []}
-        if value:
-            updating_data["attrs"].append(
-                {
-                    "id": value["id"],
-                    "value": value["value"],
-                }
+            entry = Entry.objects.get(id=record.entry["id"])
+            updating_data: dict[str, list[Any]] = {"attrs": []}
+            if value:
+                updating_data["attrs"].append(
+                    {
+                        "id": value["id"],
+                        "value": value["value"],
+                    }
+                )
+
+            old_attrv = _get_latest_top_level_value(entry, target_attr)
+
+            serializer = EntryUpdateSerializer(instance=entry, data=updating_data, context=context)
+            if serializer.is_valid():
+                serializer.save()
+            else:
+                return (
+                    JobStatus.ERROR,
+                    "Validation error during bulk update (%s)" % serializer.errors,
+                    None,
+                )
+
+            # The attribute may have been created by the save, so look it up again.
+            attr = entry.attrs.filter(schema=target_attr, is_active=True).first()
+            new_attrv = _get_latest_top_level_value(entry, target_attr)
+            if attr is None or new_attrv is None:
+                continue
+            if old_attrv is not None and old_attrv.id == new_attrv.id:
+                continue
+            changes.append(
+                BulkEditChange(
+                    entry_id=entry.id,
+                    attr_id=attr.id,
+                    new_attrv_id=new_attrv.id,
+                    old_attrv_id=old_attrv.id if old_attrv else None,
+                )
             )
-
-        serializer = EntryUpdateSerializer(instance=entry, data=updating_data, context=context)
-        if serializer.is_valid():
-            serializer.save()
-        else:
-            return (
-                JobStatus.ERROR,
-                "Validation error during bulk update (%s)" % serializer.error_messages,
-                None,
-            )
+    finally:
+        # Only add the "changes" key; the user-provided keys stay as they were.
+        job.update_params({"changes": [change.model_dump(mode="json") for change in changes]})
 
     job.text = "Bulk update completed [%5d/%5d]" % (total_count, total_count)
+    job.save(update_fields=["text"])
+    return JobStatus.DONE
+
+
+def _get_latest_top_level_value(entry: Entry, target_attr: EntityAttr) -> AttributeValue | None:
+    attr = entry.attrs.filter(schema=target_attr, is_active=True).first()
+    if attr is None:
+        return None
+    return (
+        AttributeValue.objects.filter(parent_attr=attr, parent_attrv__isnull=True, is_latest=True)
+        .order_by("-id")
+        .first()
+    )
+
+
+@register_job_task(JobOperation.ROLLBACK_BULK_EDIT_ENTRY)
+@app.task(bind=True)
+@may_schedule_until_job_is_ready
+def rollback_bulk_update_entries(
+    self: Any, job: Job
+) -> JobStatus | tuple[JobStatus, str, ACLBase | None] | None:
+    """Restore the values that a bulk edit job wrote.
+
+    When skip_updated is set, an attribute is skipped if its latest value is no longer the
+    one the bulk edit job wrote, because someone changed it afterwards. Otherwise every
+    attribute is restored.
+    """
+    params = job.get_typed_params(BulkEditRollbackParams)
+    source_job = Job.objects.filter(
+        id=params.job_id, operation=JobOperation.BULK_EDIT_ENTRY
+    ).first()
+    if source_job is None:
+        return JobStatus.ERROR, "The bulk edit job to roll back does not exist.", None
+
+    changes = source_job.get_typed_params(BulkEditParams).changes or []
+    total_count = len(changes)
+    restored_count = 0
+    skipped: list[BulkEditRollbackSkip] = []
+
+    def _skip(entry_id: int, attr_id: int, reason: str) -> None:
+        skipped.append(BulkEditRollbackSkip(entry_id=entry_id, attr_id=attr_id, reason=reason))
+
+    try:
+        for index, change in enumerate(changes):
+            job.text = "Now rolling back... (progress: [%5d/%5d])" % (index + 1, total_count)
+            job.save(update_fields=["text"])
+
+            # abort processing when job is canceled
+            if job.is_canceled():
+                job.status = JobStatus.CANCELED
+                job.save(update_fields=["status"])
+                return None
+
+            entry = Entry.objects.filter(id=change.entry_id, is_active=True).first()
+            attr = entry.attrs.filter(id=change.attr_id, is_active=True).first() if entry else None
+            if entry is None or attr is None:
+                _skip(change.entry_id, change.attr_id, "The entry or attribute no longer exists.")
+                continue
+            if not job.user.has_permission(entry, ACLType.Writable) or not job.user.has_permission(
+                attr, ACLType.Writable
+            ):
+                _skip(entry.id, attr.id, "No writable permission.")
+                continue
+
+            current = _get_latest_top_level_value(entry, attr.schema)
+            changed_after_bulk_edit = current is None or current.id != change.new_attrv_id
+            if changed_after_bulk_edit and params.skip_updated:
+                _skip(entry.id, attr.id, "The value was changed after the bulk edit job.")
+                continue
+            if change.old_attrv_id is None:
+                _skip(entry.id, attr.id, "The attribute had no value before the bulk edit job.")
+                continue
+
+            old_attrv = AttributeValue.objects.filter(id=change.old_attrv_id).first()
+            if old_attrv is None:
+                _skip(entry.id, attr.id, "The previous value no longer exists.")
+                continue
+
+            try:
+                attr.add_value(job.user, old_attrv.to_input_value())
+            except TypeError as e:
+                _skip(entry.id, attr.id, "The previous value cannot be restored (%s)." % e)
+                continue
+
+            entry.register_es()
+            Job.new_notify_update_entry(job.user, entry).run()
+            restored_count += 1
+    finally:
+        # Only add the "skipped" key; the source job id stays as the user sent it.
+        job.update_params({"skipped": [item.model_dump(mode="json") for item in skipped]})
+
+    job.text = "Rollback completed [restored %5d / skipped %5d]" % (
+        restored_count,
+        len(skipped),
+    )
     job.save(update_fields=["text"])
     return JobStatus.DONE
 

@@ -34,6 +34,11 @@ models/AdvancedSearchSort.ts
 models/Attr.ts
 models/Attribute.ts
 models/AttributeData.ts
+models/BulkRollbackCheck.ts
+models/BulkRollbackCheckItem.ts
+models/BulkRollbackCheckValue.ts
+models/BulkRollbackJob.ts
+models/BulkRollbackRequest.ts
 models/CategoryCreate.ts
 models/CategoryEntity.ts
 models/CategoryList.ts
@@ -134,8 +139,13 @@ models/Refer.ts
 models/Role.ts
 models/RoleCreateUpdate.ts
 models/RoleGroup.ts
+models/RoleHistory.ts
+models/RoleHistoryList.ts
+models/RoleHistoryTarget.ts
 models/RoleImportExportChild.ts
+models/RoleJob.ts
 models/RolePermission.ts
+models/RoleRestore.ts
 models/RoleUser.ts
 models/TriggerAction.ts
 models/TriggerActionUpdate.ts

@@ -262,10 +262,14 @@ describe("EntryEditPage", () => {
       })),
     });
 
+    // Only value rows count: the list also renders insertion bands and the
+    // append row as list items.
     const listItems = (attrName: string) => {
       const row = document.getElementById(`attrs-${attrName}`)?.closest("tr");
       expect(row).not.toBeNull();
-      return within(row as HTMLElement).getAllByRole("listitem");
+      return within(row as HTMLElement)
+        .getAllByRole("listitem")
+        .filter((item) => item.hasAttribute("data-row-index"));
     };
     const rowValues = (attrName: string) =>
       listItems(attrName).flatMap((item) =>
@@ -400,14 +404,36 @@ describe("EntryEditPage", () => {
         expect(screen.getByText("新規アイテムの作成")).toBeInTheDocument();
       });
     });
+
+    test("can save a new item whose name is generated from attributes", async () => {
+      server.use(
+        http.get("http://localhost/entity/api/v2/2/", () =>
+          HttpResponse.json({ ...mockEntity, item_name_type: "AT" }),
+        ),
+      );
+      await renderEditPage("/ui/entities/2/entries/new");
+
+      const attribute = await screen.findByRole("textbox");
+      expect(screen.queryByLabelText("アイテム名")).not.toBeInTheDocument();
+      const saveButton = screen.getByRole("button", { name: "保存" });
+      expect(saveButton).toBeDisabled();
+
+      fireEvent.change(attribute, { target: { value: "generated name" } });
+      fireEvent.blur(attribute);
+
+      await waitFor(() => expect(saveButton).toBeEnabled());
+    });
   });
 
   describe("loading state", () => {
-    test("should show loading indicator initially", async () => {
-      // Delay the API response to see loading state
+    test("should show loading indicator until the model arrives", async () => {
+      let finishRequest!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finishRequest = resolve;
+      });
       server.use(
         http.get("http://localhost/entity/api/v2/2/", async () => {
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          await pending;
           return HttpResponse.json(mockEntity);
         }),
       );
@@ -430,8 +456,9 @@ describe("EntryEditPage", () => {
         });
       });
 
-      // Loading should be shown initially
       expect(screen.getByTestId("loading")).toBeInTheDocument();
+      finishRequest();
+      expect(await screen.findByText("アイテム編集")).toBeVisible();
     });
   });
 

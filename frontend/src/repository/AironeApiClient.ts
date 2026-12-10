@@ -1,6 +1,9 @@
 import {
   ACL,
   ACLHistory,
+  CommonApi,
+  CommonImportJob,
+  ResponseError,
   ACLObjtypeEnum,
   ACLSetting,
   AclApi,
@@ -24,6 +27,8 @@ import {
   EntryAlias,
   EntryApi,
   EntryBase,
+  BulkRollbackCheck,
+  BulkRollbackRequest,
   EntryBulkUpdateToJSON,
   EntryCopy,
   EntryHint,
@@ -77,9 +82,7 @@ import {
   JobListParam,
 } from "services/Constants";
 
-export type { Group, GroupCreateUpdate, PaginatedGroupList };
-
-export type GroupTree = Omit<GroupTreeV2, "children"> & {
+export type GroupTree = Pick<GroupTreeV2, "id" | "name"> & {
   children: Array<GroupTree>;
 };
 
@@ -155,6 +158,7 @@ class AironeApiClient {
   private group: GroupApi;
   private user: UserApi;
   private role: RoleApi;
+  private common: CommonApi;
   private job: JobApi;
 
   constructor() {
@@ -170,6 +174,7 @@ class AironeApiClient {
     this.group = new GroupApi(config);
     this.user = new UserApi(config);
     this.role = new RoleApi(config);
+    this.common = new CommonApi(config);
     this.job = new JobApi(config);
   }
 
@@ -182,6 +187,7 @@ class AironeApiClient {
     password: string,
     email?: string,
     isSuperuser?: boolean,
+    isReadonly?: boolean,
   ): Promise<UserCreate> {
     return await this.user.userApiV2Create(
       {
@@ -190,6 +196,7 @@ class AironeApiClient {
           email: email,
           password: password,
           isSuperuser: isSuperuser,
+          isReadonly: isReadonly,
         },
       },
       {
@@ -363,6 +370,7 @@ class AironeApiClient {
     webhooks: Array<WebhookCreateUpdate>,
     isolationRules: Array<IsolationParentCreateUpdate> = [],
     deleteChainExcludeEntities: Array<number> = [],
+    bulkOperationsReadonly?: boolean,
   ): Promise<void> {
     await this.entity.entityApiV2Update(
       {
@@ -377,6 +385,7 @@ class AironeApiClient {
           webhooks: webhooks,
           isolationRules: isolationRules,
           deleteChainExcludeEntities: deleteChainExcludeEntities,
+          bulkOperationsReadonly: bulkOperationsReadonly,
         },
       },
       {
@@ -654,6 +663,29 @@ class AironeApiClient {
     if (!response.ok) throw new Error(`Bulk update failed: ${response.status}`);
   }
 
+  async getBulkRollbackCheck(jobId: number): Promise<BulkRollbackCheck> {
+    return await this.entry.entryApiV2BulkRollbackCheckRetrieve({ jobId });
+  }
+
+  // skipUpdated is omitted from the request body when undefined, so the server default applies.
+  async rollbackBulkUpdate(
+    jobId: number,
+    skipUpdated?: boolean,
+  ): Promise<number> {
+    const bulkRollbackRequest: BulkRollbackRequest | undefined =
+      skipUpdated === undefined ? undefined : { skipUpdated };
+    const result = await this.entry.entryApiV2BulkRollbackCreate(
+      { jobId, bulkRollbackRequest },
+      {
+        headers: {
+          "Content-Type": "application/json;charset=utf-8",
+          "X-CSRFToken": getCsrfToken(),
+        },
+      },
+    );
+    return result.jobId;
+  }
+
   async restoreEntry(id: number): Promise<void> {
     return await this.entry.entryApiV2RestoreCreate(
       { id },
@@ -711,7 +743,7 @@ class AironeApiClient {
   }
 
   async getGroups(page = 1, keyword?: string): Promise<PaginatedGroupList> {
-    return this.group.groupApiV2GroupsList({
+    return await this.group.groupApiV2GroupsList({
       page: page,
       search: keyword,
       ordering: "name",
@@ -720,7 +752,7 @@ class AironeApiClient {
 
   async getGroup(id: number): Promise<Group> {
     // groupApiV2GroupsRetrieve: associated with
-    return this.group.groupApiV2GroupsRetrieve({ id });
+    return await this.group.groupApiV2GroupsRetrieve({ id });
   }
 
   async createGroup(group: GroupCreateUpdate): Promise<void> {
@@ -762,8 +794,25 @@ class AironeApiClient {
   }
 
   async getGroupTrees(): Promise<GroupTree[]> {
+    interface APIGroupTreeData {
+      id: number;
+      name: string;
+      children: APIGroupTreeData[];
+    }
+
     const groupTrees = await this.group.groupApiV2GroupsTreeList();
-    return groupTrees as GroupTree[];
+
+    const toTyped = (groupTree: Partial<APIGroupTreeData>): GroupTree => ({
+      id: groupTree.id as number,
+      name: groupTree.name as string,
+      children: (groupTree.children || []).map(
+        (child: Partial<APIGroupTreeData>) => toTyped(child),
+      ),
+    });
+
+    return groupTrees.map((groupTree) =>
+      toTyped(groupTree as unknown as Partial<APIGroupTreeData>),
+    );
   }
 
   async importGroups(data: string | ArrayBuffer): Promise<void> {
@@ -875,7 +924,7 @@ class AironeApiClient {
   }
 
   async deleteRole(roleId: number): Promise<void> {
-    return await this.role.roleApiV2Destroy(
+    await this.role.roleApiV2Destroy(
       {
         id: roleId,
       },
@@ -884,6 +933,46 @@ class AironeApiClient {
           "Content-Type": "application/json;charset=utf-8",
           "X-CSRFToken": getCsrfToken(),
         },
+      },
+    );
+  }
+
+  // The preview endpoint is not in the generated client yet, so it is called
+  // directly, as getEntityDiff does.
+  async startCommonImportPreview(
+    data: string | ArrayBuffer,
+  ): Promise<{ jobIds: number[]; errors: string[] }> {
+    const resp = await fetch("/common/api/v2/import/preview", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/yaml",
+        "X-CSRFToken": getCsrfToken(),
+      },
+      body: new Blob([data]),
+    });
+    if (!resp.ok) {
+      throw new ResponseError(
+        resp,
+        `Failed to preview import (status: ${resp.status})`,
+      );
+    }
+    const body: { job_ids: number[]; error: string[] } = await resp.json();
+    return { jobIds: body.job_ids, errors: body.error };
+  }
+
+  async importCommon(
+    data: string | ArrayBuffer,
+    force: boolean,
+    previewJobId?: number,
+  ): Promise<CommonImportJob> {
+    return await this.common.commonApiV2ImportCreate(
+      { force, previewJobId },
+      {
+        headers: {
+          "Content-Type": "application/yaml",
+          "X-CSRFToken": getCsrfToken(),
+        },
+        body: new Blob([data]),
       },
     );
   }
@@ -1161,6 +1250,8 @@ class AironeApiClient {
     referralName?: string,
     referralIncludeModelIds: number[] = [],
     referralExcludeModelIds: number[] = [],
+    splitArrayValues?: boolean,
+    columnOrder?: string[],
   ): Promise<void> {
     await this.entry.entryApiV2AdvancedSearchResultExportCreate(
       {
@@ -1171,6 +1262,8 @@ class AironeApiClient {
           hasReferral: hasReferral,
           isAllEntities: isAllEntities,
           exportStyle: format,
+          splitArrayValues,
+          columnOrder,
           hintEntry: hintEntry,
           referralName: referralName,
           ...(referralIncludeModelIds.length > 0
@@ -1404,6 +1497,35 @@ class AironeApiClient {
     });
   }
 
+  async exportJobHistory(
+    targetId?: number,
+    allUsers?: boolean,
+    filters?: JobSearchFilters,
+  ): Promise<{ id: number; filename: string }> {
+    const params = new URLSearchParams();
+    if (targetId !== undefined) params.set("target_id", String(targetId));
+    if (allUsers) params.set("all_users", "true");
+    for (const [name, value] of Object.entries({
+      job_id: filters?.jobId,
+      status: filters?.status,
+      operation: filters?.operation,
+      user: filters?.user,
+      text: filters?.text,
+      created_after: jobSearchDate(filters?.createdAfter),
+      created_before: jobSearchDate(filters?.createdBefore),
+    })) {
+      if (value) params.set(name, value);
+    }
+    const url = new URL("/job/api/v2/jobs", window.location.origin);
+    url.search = params.toString();
+    const response = await fetch(url.toString(), {
+      method: "POST",
+      headers: { "X-CSRFToken": getCsrfToken() },
+    });
+    if (!response.ok) throw new Error(`Job export failed: ${response.status}`);
+    return response.json();
+  }
+
   async getJob(id: number): Promise<JobSerializers> {
     return await this.job.jobApiV2Retrieve({ id });
   }
@@ -1564,6 +1686,65 @@ class AironeApiClient {
       throw new Error(`HTTP error! status: ${response.status}`);
     }
   }
+  async getRoleHistories(
+    roleId: number,
+    page: number,
+  ): Promise<{
+    count: number;
+    results: RoleHistoryRecord[];
+    role: {
+      id: number;
+      name: string;
+      is_active: boolean;
+      is_editable: boolean;
+    };
+  }> {
+    const response = await fetch(
+      `/role/api/v2/${roleId}/histories/?limit=10&offset=${(page - 1) * 10}`,
+    );
+    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+    return response.json();
+  }
+
+  async restoreRoleHistory(
+    roleId: number,
+    historyId: number,
+    historySource: "role" | "permission" = "role",
+  ): Promise<void> {
+    const response = await fetch(`/role/api/v2/${roleId}/restore/`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": getCsrfToken(),
+      },
+      body: JSON.stringify({
+        history_id: historyId,
+        history_source: historySource,
+      }),
+    });
+    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+  }
 }
 
 export const aironeApiClient = new AironeApiClient();
+
+export interface RoleHistoryRecord {
+  history_id: number;
+  history_source: "role" | "permission";
+  history_date: string;
+  history_user: string | null;
+  history_type: string;
+  history_change_reason: string | null;
+  name: string;
+  description: string;
+  is_active: boolean;
+  relations: Record<
+    string,
+    Array<{
+      id: number;
+      username?: string;
+      name?: string | null;
+      codename?: string;
+    }>
+  >;
+}

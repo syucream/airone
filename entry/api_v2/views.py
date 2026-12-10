@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, cast
 
@@ -50,6 +50,9 @@ from entry.api_v2.serializers import (
     AdvancedSearchResultExportSerializer,
     AdvancedSearchResultSerializer,
     AdvancedSearchSerializer,
+    BulkRollbackCheckSerializer,
+    BulkRollbackJobSerializer,
+    BulkRollbackRequestSerializer,
     EntryAliasSerializer,
     EntryAttributeValueRestoreSerializer,
     EntryBaseSerializer,
@@ -78,12 +81,35 @@ from entry.settings import CONFIG as ENTRY_CONFIG
 from group.models import Group
 from job.api_v2.serializers import ImportPreviewJobsSerializer
 from job.models import Job, JobOperation, JobStatus
+from job.params import BulkEditParams, BulkEditRollbackParams
 from role.models import Role
 
 if TYPE_CHECKING:
     from user.models import User
 
 logger = logging.getLogger(__name__)
+
+
+class EntryAliasPermission(BasePermission):
+    """Reserve/remove alias names only for users who can write the entry.
+
+    ``create`` and ``bulk_create`` never reach object permissions, so the
+    per-entry check for those actions lives in ``EntryAliasSerializer.validate``.
+    """
+
+    def has_permission(self, request: Request, view: Any) -> bool:
+        user = cast("User", request.user)
+        if view.action in ("create", "bulk_create"):
+            return not user.is_readonly
+
+        return True
+
+    def has_object_permission(self, request: Request, view: Any, obj: AliasEntry) -> bool:
+        user = cast("User", request.user)
+        if view.action == "destroy":
+            return not user.is_readonly and bool(user.has_permission(obj.entry, ACLType.Writable))
+
+        return bool(user.has_permission(obj.entry, ACLType.Readable))
 
 
 class EntryPermission(BasePermission):
@@ -208,7 +234,7 @@ class EntryAPI(PluginOverrideMixin, viewsets.ModelViewSet[Entry]):
         entry.set_status(Entry.STATUS_CREATING)
 
         # restore entry
-        entry.restore()
+        entry.restore(user=user)
 
         if custom_view.is_custom("after_restore_entry_v2", entry.schema.name):
             custom_view.call_custom("after_restore_entry_v2", entry.schema.name, user, entry)
@@ -755,8 +781,27 @@ class AdvancedSearchAPI(generics.GenericAPIView[Any]):
 
             return converted
 
+        readable_entity_ids = {entry.entity["id"] for entry in resp.ret_values if entry.is_readable}
+        attrs_by_entity: dict[int, dict[str, AdvancedSearchResultRecordAttr]] = defaultdict(dict)
+        if readable_entity_ids and (is_output_all or hint_attrs):
+            entity_attrs = EntityAttr.objects.filter(
+                parent_entity_id__in=readable_entity_ids, is_active=True
+            ).select_related("parent_entity")
+            if not is_output_all:
+                entity_attrs = entity_attrs.filter(name__in=[attr.name for attr in hint_attrs])
+
+            for attr in entity_attrs:
+                attrs_by_entity[attr.parent_entity_id][attr.name] = {
+                    "type": attr.type,
+                    "is_readable": user.has_permission(attr, ACLType.Readable),
+                    "value": None,
+                }
+
         for entry in resp.ret_values:
             entry.attrs = {name: convert_attr(attr) for name, attr in entry.attrs.items()}
+            if entry.is_readable:
+                for name, result_attr in attrs_by_entity.get(entry.entity["id"], {}).items():
+                    entry.attrs.setdefault(name, result_attr)
             entry.joined_attrs = {
                 name: {"values": [convert_attr(attr) for attr in attrs["values"]]}
                 for name, attrs in entry.joined_attrs.items()
@@ -974,7 +1019,7 @@ class EntryAttrReferralsAPI(viewsets.ReadOnlyModelViewSet[Any]):
                 display_attrv_prefetch = Prefetch(
                     "values",
                     queryset=AttributeValue.objects.filter(is_latest=True).select_related(
-                        "referral"
+                        "referral__entry__schema"
                     ),
                     to_attr="_display_attrv_list",
                 )
@@ -983,7 +1028,7 @@ class EntryAttrReferralsAPI(viewsets.ReadOnlyModelViewSet[Any]):
                     queryset=Attribute.objects.filter(
                         is_active=True, schema__name=entity_attr.display_attr
                     )
-                    .select_related("schema")
+                    .select_related("schema__parent_entity", "parent_entry__schema")
                     .prefetch_related(display_attrv_prefetch),
                     to_attr="_display_attr_list",
                 )
@@ -1180,6 +1225,8 @@ class EntryBulkUpdateAPI(generics.UpdateAPIView[Any]):
         )
         if not model:
             return Response("There is no model that is specified by modelid.", status=400)
+        if model.bulk_operations_readonly:
+            raise PermissionDenied("Bulk updates are disabled for this model.")
 
         target_attr = model.attrs.filter(id=serializer.validated_data["value"]["id"]).first()
         if target_attr is None:
@@ -1188,7 +1235,183 @@ class EntryBulkUpdateAPI(generics.UpdateAPIView[Any]):
         job = Job.new_bulk_edit_entry_v2(user, model, params=request.data)
         job.run()
 
-        return Response({}, status=status.HTTP_202_ACCEPTED)
+        return Response({"job_id": job.id}, status=status.HTTP_202_ACCEPTED)
+
+
+def _get_bulk_edit_job_for_rollback(
+    user: "User", job_id: int, require_finished: bool
+) -> "Job | Response":
+    """Return the bulk edit job the user may roll back (or inspect), else an error response."""
+    job = Job.objects.filter(id=job_id).first()
+    if job is None:
+        return Response("The job does not exist.", status=status.HTTP_404_NOT_FOUND)
+    if job.user != user:
+        return Response("Cannot roll back another user's job.", status=status.HTTP_403_FORBIDDEN)
+    if job.operation != JobOperation.BULK_EDIT_ENTRY:
+        return Response("The job is not a bulk edit job.", status=status.HTTP_400_BAD_REQUEST)
+    if require_finished and job.status not in (
+        JobStatus.DONE,
+        JobStatus.ERROR,
+        JobStatus.CANCELED,
+    ):
+        return Response(
+            "The bulk edit job has not finished yet.", status=status.HTTP_400_BAD_REQUEST
+        )
+    if job.get_typed_params(BulkEditParams).changes is None:
+        return Response(
+            "The job has no change record, so it cannot be rolled back.",
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return job
+
+
+class EntryBulkUpdateRollbackAPI(generics.GenericAPIView[Any]):
+    serializer_class = BulkRollbackJobSerializer
+
+    @extend_schema(
+        request=BulkRollbackRequestSerializer,
+        responses={202: BulkRollbackJobSerializer},
+    )
+    def post(self, request: Request, job_id: int, *args: Any, **kwargs: Any) -> Response:
+        user = cast("User", request.user)
+        if user.is_readonly:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+
+        result = _get_bulk_edit_job_for_rollback(user, job_id, require_finished=True)
+        if isinstance(result, Response):
+            return result
+        job = result
+
+        request_serializer = BulkRollbackRequestSerializer(data=request.data or {})
+        if not request_serializer.is_valid():
+            return Response(request_serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        skip_updated = request_serializer.validated_data["skip_updated"]
+
+        already_rolled_back = any(
+            rollback.get_typed_params(BulkEditRollbackParams).job_id == job.id
+            for rollback in Job.objects.filter(
+                operation=JobOperation.ROLLBACK_BULK_EDIT_ENTRY, target=job.target
+            )
+        )
+        if already_rolled_back:
+            return Response(
+                "The bulk edit job has already been rolled back.",
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        rollback_job = Job.new_rollback_bulk_edit_entry(
+            user,
+            cast("Entity", job.target),
+            params={"job_id": job.id, "skip_updated": skip_updated},
+        )
+        rollback_job.run()
+
+        return Response({"job_id": rollback_job.id}, status=status.HTTP_202_ACCEPTED)
+
+
+def _render_bulk_rollback_value(attrv: AttributeValue | None) -> dict[str, Any] | None:
+    if attrv is None:
+        return None
+    return {
+        "value": attrv.get_value(serialize=True),
+        "created_time": attrv.created_time,
+        "created_user": attrv.created_user.username,
+    }
+
+
+class EntryBulkUpdateRollbackCheckAPI(generics.GenericAPIView[Any]):
+    """Show what a bulk edit job changed and what the values are now, before rolling back."""
+
+    serializer_class = BulkRollbackCheckSerializer
+
+    @extend_schema(
+        request=None,
+        responses={200: BulkRollbackCheckSerializer},
+    )
+    def get(self, request: Request, job_id: int, *args: Any, **kwargs: Any) -> Response:
+        user = cast("User", request.user)
+
+        result = _get_bulk_edit_job_for_rollback(user, job_id, require_finished=False)
+        if isinstance(result, Response):
+            return result
+        job = result
+
+        changes = job.get_typed_params(BulkEditParams).changes or []
+        entries = {
+            entry.id: entry
+            for entry in Entry.objects.filter(
+                id__in={change.entry_id for change in changes}, is_active=True
+            )
+        }
+        attrs = {
+            attr.id: attr
+            for attr in Attribute.objects.filter(
+                id__in={change.attr_id for change in changes}, is_active=True
+            ).select_related("schema")
+        }
+
+        value_ids = {change.new_attrv_id for change in changes} | {
+            change.old_attrv_id for change in changes if change.old_attrv_id is not None
+        }
+        value_qs = AttributeValue.objects.select_related(
+            "created_user", "parent_attr__schema", "referral", "group", "role"
+        ).prefetch_related("data_array__referral", "data_array__group", "data_array__role")
+        values = {v.id: v for v in value_qs.filter(id__in=value_ids)}
+
+        # Latest top-level value per attribute, fetched in one query.
+        current_by_attr: dict[int, AttributeValue] = {}
+        current_qs = value_qs.filter(
+            parent_attr_id__in=set(attrs.keys()), parent_attrv__isnull=True, is_latest=True
+        ).order_by("-id")
+        for current_value in current_qs:
+            current_by_attr.setdefault(current_value.parent_attr_id, current_value)
+
+        items: list[dict[str, Any]] = []
+        for change in changes:
+            entry = entries.get(change.entry_id)
+            attr = attrs.get(change.attr_id)
+            if entry is None or attr is None:
+                continue
+            if not (
+                user.has_permission(entry, ACLType.Readable)
+                and user.has_permission(attr, ACLType.Readable)
+            ):
+                continue
+
+            before = values.get(change.old_attrv_id) if change.old_attrv_id is not None else None
+            after = values.get(change.new_attrv_id)
+            current = current_by_attr.get(attr.id)
+            items.append(
+                {
+                    "entry_id": entry.id,
+                    "entry_name": entry.name,
+                    "attr_id": attr.id,
+                    "attr_name": attr.schema.name,
+                    "before": _render_bulk_rollback_value(before),
+                    "after": _render_bulk_rollback_value(after),
+                    "current": _render_bulk_rollback_value(current),
+                    "rollbackable": (
+                        before is not None
+                        and current is not None
+                        and after is not None
+                        and current.id == after.id
+                    ),
+                }
+            )
+
+        payload = {
+            "job_id": job.id,
+            "executed_at": job.created_at,
+            "executed_user": job.user.username,
+            "items": items,
+            "has_already_been_rolled_back": any(
+                rollback.get_typed_params(BulkEditRollbackParams).job_id == job.id
+                for rollback in Job.objects.filter(
+                    operation=JobOperation.ROLLBACK_BULK_EDIT_ENTRY, target=job.target
+                )
+            ),
+        }
+        return Response(BulkRollbackCheckSerializer(payload).data, status=status.HTTP_200_OK)
 
 
 class ItemRollbackAPI(generics.GenericAPIView[Any]):
@@ -1256,47 +1479,7 @@ class ItemRollbackAPI(generics.GenericAPIView[Any]):
                 ):
                     continue
 
-                value: Any
-                match v_before.data_type:
-                    case AttrType.STRING | AttrType.TEXT | AttrType.NUMBER:
-                        value = v_before.value
-                    case AttrType.BOOLEAN:
-                        value = v_before.boolean
-                    case AttrType.DATE:
-                        value = v_before.date.isoformat() if v_before.date else None
-                    case AttrType.DATETIME:
-                        value = v_before.datetime.isoformat() if v_before.datetime else None
-                    case AttrType.OBJECT:
-                        value = v_before.referral.id if v_before.referral else None
-                    case AttrType.GROUP:
-                        value = v_before.group.id if v_before.group else None
-                    case AttrType.ROLE:
-                        value = v_before.role.id if v_before.role else None
-                    case AttrType.NAMED_OBJECT:
-                        value = {
-                            "name": v_before.value or "",
-                            "id": v_before.referral.id if v_before.referral else None,
-                        }
-                    case AttrType.ARRAY_STRING | AttrType.ARRAY_NUMBER | AttrType.MULTI_SELECT:
-                        value = [item.value for item in v_before.data_array.all()]
-                    case AttrType.ARRAY_OBJECT:
-                        value = [
-                            item.referral.id for item in v_before.data_array.all() if item.referral
-                        ]
-                    case AttrType.ARRAY_GROUP:
-                        value = [item.group.id for item in v_before.data_array.all() if item.group]
-                    case AttrType.ARRAY_ROLE:
-                        value = [item.role.id for item in v_before.data_array.all() if item.role]
-                    case AttrType.ARRAY_NAMED_OBJECT:
-                        value = [
-                            {
-                                "name": item.value or "",
-                                "id": item.referral.id if item.referral else None,
-                            }
-                            for item in v_before.data_array.all()
-                        ]
-                    case _:
-                        value = v_before.value
+                value: Any = v_before.to_input_value()
 
                 attr.add_value(user, value)
 
@@ -1352,12 +1535,14 @@ class EntryBulkDeleteAPI(generics.DestroyAPIView[Any]):
         user = cast("User", request.user)
         if not all([user.has_permission(e, ACLType.Writable) for e in entries]):
             raise PermissionDenied("deleting some entries is not allowed")
+        if entries.filter(schema_id__in=Entity.bulk_readonly_models().values("id")).exists():
+            raise PermissionDenied("Bulk deletion is disabled for one or more selected models.")
 
         # Run jobs that delete user specified Items
         first_entry = entries.first()
         target_model = first_entry.schema if first_entry else None
         for entry in entries:
-            job: Job = Job.new_delete_entry_v2(user, entry)
+            job: Job = Job.new_delete_entry_v2(user, entry, params={"is_bulk": True})
             job.run()
 
         # Run jobs that delete rest of Items of same Model
@@ -1388,7 +1573,7 @@ class EntryBulkDeleteAPI(generics.DestroyAPIView[Any]):
                 is_active=True,
             ).exclude(id__in=ids)
             for entry in entries:
-                another_job: Job = Job.new_delete_entry_v2(user, entry)
+                another_job: Job = Job.new_delete_entry_v2(user, entry, params={"is_bulk": True})
                 another_job.run()
 
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -1398,6 +1583,7 @@ class EntryAliasAPI(viewsets.ModelViewSet[AliasEntry]):
     pagination_class = LimitOffsetPagination
     serializer_class = EntryAliasSerializer
     queryset = AliasEntry.objects.filter(entry__is_active=True)
+    permission_classes = [IsAuthenticated & EntryAliasPermission]
 
     def bulk_create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         # refuse input that has duplicated name

@@ -35,7 +35,7 @@ export const entityEntriesPath = (entityId: number | string) =>
   basePath + `entities/${entityId}/entries`;
 export const restoreEntryPath = (entityId: number | string, keyword?: string) =>
   basePath +
-  `entities/${entityId}/restore${keyword != null ? "?query=" + keyword : ""}`;
+  `entities/${entityId}/restore${keyword != null ? "?" + new URLSearchParams({ query: keyword }) : ""}`;
 export const showEntryHistoryPath = (
   entityId: number | string,
   entryId: number | string,
@@ -82,3 +82,6 @@ export const newCategoryPath = () => basePath + "categories/new";
 export const listCategoryPath = () => basePath + "categories/list";
 export const editCategoryPath = (categoryId: number | string) =>
   basePath + `categories/${categoryId}/edit`;
+
+export const roleHistoryPath = (roleId: number | string) =>
+  `/ui/roles/${roleId}/history`;

@@ -103,6 +103,12 @@ class JobOperation(BaseIntEnum):
     IMPORT_ENTRY_PREVIEW = 33
     EXPORT_CONFIGURATION_V2 = 34
     IMPORT_GENERAL_V2 = 35
+    EDIT_ROLE = 36
+    DELETE_ROLE = 37
+    RESTORE_ROLE = 38
+    # ID 36 was briefly used for history exports; keep new exports distinct.
+    EXPORT_JOB_HISTORY = 39
+    ROLLBACK_BULK_EDIT_ENTRY = 40
 
 
 # Core operation additions must never silently fall through to the untyped
@@ -170,6 +176,7 @@ class Job(models.Model):
     ] + CUSTOM_HIDDEN_OPERATIONS
 
     CANCELABLE_OPERATIONS: list[JobOperation | JobOperationCustom] = [
+        JobOperation.EXPORT_JOB_HISTORY,
         JobOperation.EXPORT_CONFIGURATION_V2,
         JobOperation.CREATE_ENTRY,
         JobOperation.COPY_ENTRY,
@@ -181,12 +188,14 @@ class Job(models.Model):
         JobOperation.EXPORT_SEARCH_RESULT,
         JobOperation.EXPORT_SEARCH_RESULT_V2,
         JobOperation.BULK_EDIT_ENTRY,
+        JobOperation.ROLLBACK_BULK_EDIT_ENTRY,
         JobOperation.IMPORT_ENTITY_PREVIEW,
         JobOperation.IMPORT_ENTRY_PREVIEW,
         JobOperation.IMPORT_ROLE_V2,
     ] + CUSTOM_CANCELABLE_OPERATIONS
 
     PARALLELIZABLE_OPERATIONS: list[JobOperation | JobOperationCustom] = [
+        JobOperation.EXPORT_JOB_HISTORY,
         JobOperation.EXPORT_CONFIGURATION_V2,
         JobOperation.NOTIFY_CREATE_ENTRY,
         JobOperation.NOTIFY_UPDATE_ENTRY,
@@ -210,6 +219,7 @@ class Job(models.Model):
     ]
 
     DOWNLOADABLE_OPERATIONS: list[JobOperation | JobOperationCustom] = [
+        JobOperation.EXPORT_JOB_HISTORY,
         JobOperation.EXPORT_CONFIGURATION_V2,
         JobOperation.EXPORT_ENTRY,
         JobOperation.EXPORT_ENTRY_V2,
@@ -234,6 +244,24 @@ class Job(models.Model):
     # This describes dependent jobs. Before executing a job processing, this must check this value.
     # When this has another job, this job have to wait until it would be finished.
     dependent_job = models.ForeignKey("Job", null=True, on_delete=models.SET_NULL)
+
+    def is_legacy_history_export(self) -> bool:
+        """Recognize history exports saved before operation 36 became EDIT_ROLE."""
+        if self.operation != JobOperation.EDIT_ROLE or self.text != f"job_history_{self.id}.csv":
+            return False
+        try:
+            payload = json.loads(self.params)
+        except (TypeError, ValueError):
+            return False
+        return (
+            isinstance(payload, dict)
+            and set(payload) == {"filters"}
+            and isinstance(payload["filters"], dict)
+            and all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in payload["filters"].items()
+            )
+        )
 
     @overload
     def get_typed_params(self, expected_type: type[_ParamsModel]) -> _ParamsModel: ...
@@ -492,6 +520,18 @@ class Job(models.Model):
         if int(operation) in CORE_JOB_PARAMS:
             raise ValueError("Use the operation-specific factory for core jobs")
         return kls._create_new_job(user, target, operation, text, params, depend_on)
+
+    @classmethod
+    def new_export_job_history(kls, user: User, filters: dict[str, str]) -> "Job":
+        job = kls._create_new_job(
+            user,
+            None,
+            JobOperation.EXPORT_JOB_HISTORY,
+            "job_history.csv",
+            {"filters": filters},
+        )
+        job.update(text=f"job_history_{job.id}.csv")
+        return job
 
     @classmethod
     def get_task_module(kls, component: str) -> ModuleType:
@@ -946,6 +986,29 @@ class Job(models.Model):
         )
 
     @classmethod
+    def new_role_change(
+        kls,
+        user: User,
+        role_id: int,
+        operation: JobOperation,
+        params: JobParams,
+        text: str = "",
+    ) -> "Job":
+        if operation not in (
+            JobOperation.EDIT_ROLE,
+            JobOperation.DELETE_ROLE,
+            JobOperation.RESTORE_ROLE,
+        ):
+            raise ValueError("Invalid role operation")
+        return kls._create_new_job(
+            user=user,
+            target=None,
+            operation=operation,
+            text=text,
+            params={**params, "role_id": role_id},
+        )
+
+    @classmethod
     def new_role_import_v2(
         kls, user: User, text: str = "", params: JobParams | None = None
     ) -> "Job":
@@ -960,3 +1023,26 @@ class Job(models.Model):
         return kls._create_new_job(
             user=user, target=target, operation=JobOperation.BULK_EDIT_ENTRY, text="", params=params
         )
+
+    @classmethod
+    def new_rollback_bulk_edit_entry(
+        kls, user: User, target: Entity, params: JobParams | None = None
+    ) -> "Job":
+        return kls._create_new_job(
+            user=user,
+            target=target,
+            operation=JobOperation.ROLLBACK_BULK_EDIT_ENTRY,
+            text="",
+            params=params,
+        )
+
+    def update_params(self, updates: dict[str, Any]) -> None:
+        """Add or replace keys of the stored params without touching the other keys.
+
+        The stored params hold the request payload, so this must only ever be used
+        to add keys that the user did not send.
+        """
+        current: dict[str, Any] = json.loads(self.params)
+        current.update(updates)
+        self.params = self._serialize_params(self.operation, current)
+        self.save(update_fields=["params"])

@@ -4,7 +4,63 @@ import { ExportButton } from "./ExportButton";
 
 import { TestWrapper } from "TestWrapper";
 
+beforeEach(() => {
+  localStorage.clear();
+});
+
 describe("ExportButton", () => {
+  test("registers only one export across tabs during the debounce window", async () => {
+    localStorage.clear();
+    let resolveFirstExport!: () => void;
+    const firstExport = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirstExport = resolve;
+        }),
+    );
+    const secondExport = vi.fn().mockResolvedValue(undefined);
+    render(
+      <>
+        <ExportButton onExport={firstExport} />
+        <ExportButton onExport={secondExport} />
+      </>,
+      { wrapper: TestWrapper },
+    );
+
+    fireEvent.click(screen.getAllByRole("button", { name: "エクスポート" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "エクスポート" })[1]);
+
+    expect(firstExport).toHaveBeenCalledTimes(1);
+    expect(secondExport).not.toHaveBeenCalled();
+
+    await act(async () => resolveFirstExport());
+  });
+
+  test("allows another export when the 15-second debounce expires", async () => {
+    const start = Date.UTC(2026, 0, 1);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    try {
+      const onExport = vi.fn().mockResolvedValue(undefined);
+      render(<ExportButton onExport={onExport} />, { wrapper: TestWrapper });
+      const button = screen.getByRole("button", { name: "エクスポート" });
+      const clickExport = () =>
+        act(async () => {
+          fireEvent.click(button);
+        });
+
+      await clickExport();
+      clock.mockReturnValue(start + 14_999);
+      await clickExport();
+      expect(onExport).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(start + 15_000);
+      await clickExport();
+      expect(onExport).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test("notifies success only after the export job is registered", async () => {
     let resolveExport!: () => void;
     const onExport = vi.fn(
