@@ -191,5 +191,9 @@ links. Keep the English Why and What sections aligned with the current diff. Add
 a How section only when a decision or trade-off needs context beyond the diff.
 Skip details a reviewer or review agent can readily infer from the code.
 
+Before opening or updating a PR, follow the `pagoda-pr-prep` skill: measure the
+branch with `uv run python -m tools.pr_shape --base <target>`, keep one purpose
+per PR, and state in What how the change was verified.
+
 When using `gh pr create` or `gh pr edit`, pass the completed body with
 `--body-file`.
