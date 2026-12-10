@@ -5,16 +5,17 @@ import { FC, Suspense } from "react";
 import { Link } from "react-router";
 
 import { CategoryListHeader } from "components/category/CategoryListHeader";
-import { AironeLink, Loading } from "components/common";
+import { AironeLink } from "components/common/AironeLink";
+import { Loading } from "components/common/Loading";
 import { PaginationFooter } from "components/common/PaginationFooter";
 import { SearchBox } from "components/common/SearchBox";
 import { usePage } from "hooks/usePage";
 import { usePagodaSWR } from "hooks/usePagodaSWR";
 import { useTranslation } from "hooks/useTranslation";
-import { ServerContext } from "index";
-import { aironeApiClient } from "repository";
+import { aironeApiClient } from "repository/AironeApiClient";
 import { entityEntriesPath, newCategoryPath } from "routes/Routes";
 import { EntityListParam } from "services/Constants";
+import { ServerContext } from "services/ServerContext";
 import { normalizeToMatch } from "services/StringUtil";
 
 const CategoryListContent: FC = () => {
@@ -37,8 +38,14 @@ const CategoryListContent: FC = () => {
   return (
     <Container>
       {/* Show control menus to filter and create category */}
-      <Box display="flex" justifyContent="space-between" mb="16px">
-        <Box width="600px">
+      <Box
+        display="flex"
+        flexWrap="wrap"
+        justifyContent="space-between"
+        gap="16px"
+        mb="16px"
+      >
+        <Box width="600px" maxWidth="100%">
           <SearchBox
             placeholder={t("category.list.searchPlaceholder")}
             defaultValue={query}
@@ -55,7 +62,12 @@ const CategoryListContent: FC = () => {
           color="secondary"
           component={Link}
           to={newCategoryPath()}
-          sx={{ height: "48px", borderRadius: "24px" }}
+          sx={{
+            height: "48px",
+            borderRadius: "24px",
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+          }}
           disabled={isReadonly}
         >
           <AddIcon />
@@ -66,7 +78,7 @@ const CategoryListContent: FC = () => {
       {/* Context of Category */}
       <Grid container spacing={3}>
         {categories.results.map((category) => (
-          <Grid size={4} key={category.id}>
+          <Grid size={{ xs: 12, sm: 6, md: 4 }} key={category.id}>
             <List
               subheader={
                 <CategoryListHeader

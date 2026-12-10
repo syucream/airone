@@ -12,6 +12,7 @@ export const headerMessages = defineMessages({
     manageGroups: "グループ管理",
     manageRoles: "ロール管理",
     manageTriggers: "トリガー管理",
+    importData: "データのインポート",
     previousVersion: "旧デザイン",
     currentUser: "としてログイン",
     userSetting: "ユーザ設定",
@@ -19,6 +20,7 @@ export const headerMessages = defineMessages({
     noRunningJobs: "実行タスクなし",
     jobs: "ジョブ一覧",
     "header.unknownUser": "不明なユーザ",
+    "header.openNavigationMenu": "ナビゲーションメニューを開く",
   },
   en: {
     categories: "Categories",
@@ -29,6 +31,7 @@ export const headerMessages = defineMessages({
     manageGroups: "Manage groups",
     manageRoles: "Manage roles",
     manageTriggers: "Manage triggers",
+    importData: "Import Data (accept ALL types)",
     previousVersion: "Previous version",
     currentUser: "is current user",
     userSetting: "User setting",
@@ -36,5 +39,6 @@ export const headerMessages = defineMessages({
     noRunningJobs: "No running jobs",
     jobs: "Jobs",
     "header.unknownUser": "Unknown user",
+    "header.openNavigationMenu": "Open navigation menu",
   },
 });

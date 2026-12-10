@@ -103,6 +103,12 @@ export const commonMessages = defineMessages({
     "importForm.permissionDenied": "この操作を行う権限がありません。",
     "importForm.uploadFailed": "ファイルのアップロードに失敗しました。",
     "importForm.checkingChanges": "変更内容を確認しています...",
+    "importForm.partialImport": "一部のモデルのインポートを受け付けました",
+    "importForm.partialPreview": "一部のモデルのみプレビューできます",
+    "importForm.acceptedJobs": "受付済みジョブ",
+    "importForm.rejectedModels": "受け付けられなかったモデルと理由",
+    "importForm.retryRejected":
+      "再投入する場合は、受け付けられなかったモデルだけを含むファイルを選択してください。",
     "importForm.previewButton": "変更内容を確認",
     "importForm.cancelPreview": "中止",
     "importForm.previewFailed": "変更内容の確認に失敗しました",
@@ -111,6 +117,15 @@ export const commonMessages = defineMessages({
     "pageHeader.staleData":
       "未処理の変更があります。現在表示されているデータは最新でない可能性があります。",
     "pagination.range": "{{from}} - {{to}} / {{count}} 件",
+    "simpleSearch.range": "{{from}} - {{to}} 件を表示{{more}}",
+    "simpleSearch.more": "（続きあり）",
+    "networkSearch.model": "検索結果のモデル名",
+    "networkSearch.item": "検索結果のアイテム名",
+    "networkSearch.attribute": "条件にマッチした属性名",
+    "networkSearch.value": "条件にマッチした属性値",
+    "networkSearch.empty": "検索結果はありません",
+    "networkSearch.summary":
+      "全{{totalHits}}件のヒット・全{{totalPages}}ページ",
 
     // Import preview
     "importPreview.action.create": "新規作成",
@@ -141,6 +156,12 @@ export const commonMessages = defineMessages({
     "importPreview.job.confirmFailed": "変更内容の確認に失敗しました",
     "importPreview.job.confirmTimedOut": "変更内容の確認がタイムアウトしました",
     "importPreview.job.confirmCancelled": "変更内容の確認を中止しました",
+
+    // Import from the common endpoint (the file decides what it contains)
+    "commonImport.title": "データのインポート",
+    "commonImport.description": "インポートするファイルを選択してください。",
+    "commonImport.caption":
+      "※モデル・アイテム・ユーザ他、いずれのインポートファイルも受け付けます。CSV形式のファイルは選択できません。",
   },
   en: {
     // Generic actions
@@ -243,6 +264,12 @@ export const commonMessages = defineMessages({
       "You do not have permission to perform this operation.",
     "importForm.uploadFailed": "Failed to upload the file.",
     "importForm.checkingChanges": "Checking changes...",
+    "importForm.partialImport": "Some models were accepted for import",
+    "importForm.partialPreview": "Only some models could be previewed",
+    "importForm.acceptedJobs": "Accepted jobs",
+    "importForm.rejectedModels": "Rejected models and reasons",
+    "importForm.retryRejected":
+      "To retry, select a file containing only the rejected models.",
     "importForm.previewButton": "Preview changes",
     "importForm.cancelPreview": "Cancel",
     "importForm.previewFailed": "Failed to preview changes",
@@ -251,6 +278,14 @@ export const commonMessages = defineMessages({
     "pageHeader.staleData":
       "There are pending changes. The data currently displayed may be out of date.",
     "pagination.range": "{{from}} - {{to}} of {{count}}",
+    "simpleSearch.range": "Showing {{from}} - {{to}} results{{more}}",
+    "simpleSearch.more": " (more available)",
+    "networkSearch.model": "Model name",
+    "networkSearch.item": "Item name",
+    "networkSearch.attribute": "Matched attribute name",
+    "networkSearch.value": "Matched attribute value",
+    "networkSearch.empty": "No search results",
+    "networkSearch.summary": "{{totalHits}} hits across {{totalPages}} pages",
 
     // Import preview
     "importPreview.action.create": "Create",
@@ -283,5 +318,11 @@ export const commonMessages = defineMessages({
     "importPreview.job.confirmFailed": "Failed to preview changes",
     "importPreview.job.confirmTimedOut": "Timed out previewing changes",
     "importPreview.job.confirmCancelled": "Cancelled previewing changes",
+
+    // Import from the common endpoint (the file decides what it contains)
+    "commonImport.title": "Import data",
+    "commonImport.description": "Please select a file to import.",
+    "commonImport.caption":
+      "* The kind of data (models, items, users, groups or roles) is detected from the file. CSV files cannot be selected.",
   },
 });

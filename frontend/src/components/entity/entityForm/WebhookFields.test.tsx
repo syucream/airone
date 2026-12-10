@@ -11,9 +11,7 @@ import {
 } from "@testing-library/react";
 import { useForm } from "react-hook-form";
 
-import { schema } from "../../entry/entryForm/EntryFormSchema";
-
-import { Schema } from "./EntityFormSchema";
+import { Schema, schema } from "./EntityFormSchema";
 import { WebhookFields } from "./WebhookFields";
 
 import { TestWrapper } from "TestWrapper";
@@ -75,6 +73,17 @@ describe("WebhookFields", () => {
     expect(getValues("webhooks.0.url")).toEqual("https://example.com/");
     expect(getValues("webhooks.0.label")).toEqual("label");
     expect(getValues("webhooks.0.isEnabled")).toBeTruthy();
+
+    const editHeaders = screen
+      .getByTestId("ModeEditOutlineOutlinedIcon")
+      .closest("button");
+    if (!editHeaders) throw new Error("Missing header editor button");
+    fireEvent.click(editHeaders);
+    expect(screen.getByText("AdditionalHeader (Optional)")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "閉じる" }));
+    expect(
+      screen.queryByText("AdditionalHeader (Optional)"),
+    ).not.toBeInTheDocument();
 
     // add second webhook
     act(() => {

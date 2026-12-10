@@ -3,7 +3,7 @@ from typing import Any, cast
 
 from django.db.models import Prefetch
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import filters, generics, serializers, status, viewsets
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -11,20 +11,27 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from airone.lib.drf import YAMLParser, YAMLRenderer
-from airone.lib.http import timestamped_filename
+from airone.exceptions import ImportDataError
+from airone.lib.configuration_export import ConfigurationExportAPI
+from airone.lib.drf import EnvelopeYAMLParser, IsSuperuser
 from group.api_v2.serializers import (
     GroupCreateUpdateSerializer,
-    GroupExportSerializer,
     GroupImportSerializer,
     GroupSerializer,
     GroupTreeV2Serializer,
 )
+from group.import_service import import_groups
 from group.models import Group
 from user.models import User
 
 
 class UserPermission(BasePermission):
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        # create has no object, so has_object_permission() never runs for it
+        if getattr(view, "action", "") == "create":
+            return cast(User, request.user).is_superuser
+        return True
+
     def has_object_permission(self, request: Request, view: APIView, obj: User) -> bool:
         current_user = cast(User, request.user)
         permisson = {
@@ -85,8 +92,9 @@ class GroupTreeAPI(viewsets.ReadOnlyModelViewSet[Group]):
 
 
 class GroupImportAPI(generics.GenericAPIView[Any]):
-    parser_classes = [YAMLParser]
+    parser_classes = [EnvelopeYAMLParser]
     serializer_class = GroupImportSerializer
+    permission_classes = [IsAuthenticated & IsSuperuser]
 
     @extend_schema(responses={200: None})
     def post(self, request: Request) -> Response:
@@ -94,50 +102,14 @@ class GroupImportAPI(generics.GenericAPIView[Any]):
         serializer = GroupImportSerializer(data=import_datas, many=True)
         serializer.is_valid(raise_exception=True)
 
-        # TODO better to move the saving logic into the serializer
-        for group_data in import_datas:
-            if "id" in group_data:
-                # update group by id
-                group = Group.objects.filter(id=group_data["id"]).first()
-                if not group:
-                    return Response(
-                        "Specified id group does not exist(id:%s, group:%s)"
-                        % (group_data["id"], group_data["name"]),
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-
-                # check new name is not used
-                if (group.name != group_data["name"]) and (
-                    Group.objects.filter(name=group_data["name"]).count() > 0
-                ):
-                    return Response(
-                        "New group name is already used(id:%s, group:%s->%s)"
-                        % (group_data["id"], group.name, group_data["name"]),
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-
-                group.name = group_data["name"]
-                group.save()
-            else:
-                # update group by name
-                group = Group.objects.filter(name=group_data["name"]).first()
-                if not group:
-                    # create group
-                    group = Group(name=group_data["name"])
-                group.save()
+        try:
+            import_groups(import_datas)
+        except ImportDataError as e:
+            return Response(str(e), status=status.HTTP_400_BAD_REQUEST)
 
         return Response(status=status.HTTP_200_OK)
 
 
-class GroupExportAPI(generics.ListAPIView[Group]):
-    queryset = Group.objects.filter(is_active=True)
-    serializer_class = GroupExportSerializer
-    renderer_classes = [YAMLRenderer]
-
-    def finalize_response(
-        self, request: Request, response: Response, *args: Any, **kwargs: Any
-    ) -> Response:
-        response["Content-Disposition"] = 'attachment; filename="%s"' % timestamped_filename(
-            "group.yaml"
-        )
-        return super().finalize_response(request, response, *args, **kwargs)
+@extend_schema_view(post=extend_schema(operation_id="group_api_v2_groups_export_create"))
+class GroupExportAPI(ConfigurationExportAPI):
+    export_kind = "group"

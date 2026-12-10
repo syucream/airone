@@ -1,11 +1,12 @@
 import { Box, Button, Container, Typography } from "@mui/material";
-import { FC, Suspense, useCallback, useState } from "react";
+import { FC, Suspense, useState } from "react";
 
 import { AironeLink } from "components";
 import { AironeBreadcrumbs } from "components/common/AironeBreadcrumbs";
+import { CommonImportModal } from "components/common/CommonImportModal";
+import { ExportButton } from "components/common/ExportButton";
 import { Loading } from "components/common/Loading";
 import { PageHeader } from "components/common/PageHeader";
-import { EntityImportModal } from "components/entity/EntityImportModal";
 import { EntityList } from "components/entity/EntityList";
 import { usePage } from "hooks/usePage";
 import { usePageTitle } from "hooks/usePageTitle";
@@ -21,7 +22,7 @@ const EntityListContent: FC = () => {
   const { data: entities, mutate: refreshEntities } = usePagodaSWR(
     ["entities", page, query],
     () => aironeApiClient.getEntities(page, query),
-    { suspense: true },
+    { suspense: true, refreshInterval: 15_000 },
   );
 
   usePageTitle(TITLE_TEMPLATES.entityList);
@@ -46,10 +47,6 @@ export const EntityListPage: FC = () => {
 
   const isReadonly = ServerContext.getInstance()?.user?.isReadonly ?? false;
 
-  const handleExport = useCallback(async () => {
-    await aironeApiClient.exportEntities("entity.yaml");
-  }, []);
-
   return (
     <Box className="container-fluid">
       <AironeBreadcrumbs>
@@ -63,14 +60,7 @@ export const EntityListPage: FC = () => {
 
       <PageHeader title={t("entity.list.pageTitle")}>
         <Box display="flex" alignItems="center">
-          <Button
-            variant="contained"
-            color="info"
-            sx={{ margin: "0 4px" }}
-            onClick={handleExport}
-          >
-            {t("common.export")}
-          </Button>
+          <ExportButton onExport={() => aironeApiClient.exportEntities()} />
           <Button
             variant="contained"
             color="info"
@@ -80,7 +70,7 @@ export const EntityListPage: FC = () => {
           >
             {t("common.import")}
           </Button>
-          <EntityImportModal
+          <CommonImportModal
             openImportModal={openImportModal}
             closeImportModal={() => setOpenImportModal(false)}
           />

@@ -1,16 +1,16 @@
 import enum
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, date, datetime, time
 from typing import Any, Generic, Literal, NotRequired, TypeVar, cast
 
 from django.conf import settings
 from elasticsearch import Elasticsearch
 from elasticsearch.dsl.query import Bool, Exists, Ids, Match, Nested, Query, Range, Regexp, Term
-from pydantic import BaseModel
+from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 from typing_extensions import TypedDict
 
-from airone.lib.acl import ACLType
+from airone.lib.acl import ACLReader, ACLType
 from airone.lib.es_inmemory import InMemoryElasticsearch
 from airone.lib.log import Logger
 from airone.lib.types import AttrType, BaseIntEnum, coerce_number
@@ -31,12 +31,24 @@ class AdvancedSearchResultRecordAttr(TypedDict, total=False):
     is_readable: bool
 
 
+class AdvancedSearchResultJoinedAttr(TypedDict):
+    values: list[AdvancedSearchResultRecordAttr]
+
+
 class AdvancedSearchResultRecord(BaseModel):
     entity: AdvancedSearchResultRecordIdNamePair
     entry: AdvancedSearchResultRecordIdNamePair
     attrs: dict[str, AdvancedSearchResultRecordAttr]
     is_readable: bool
+    joined_attrs: dict[str, AdvancedSearchResultJoinedAttr] = {}
     referrals: list[AdvancedSearchResultRecordIdNamePair] | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_empty_joined_attrs(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = cast(dict[str, Any], handler(self))
+        if not self.joined_attrs:
+            data.pop("joined_attrs", None)
+        return data
 
 
 class AdvancedSearchResults(BaseModel):
@@ -112,6 +124,7 @@ class SimpleSearchResultRecord(TypedDict):
     name: str
     schema: IdNameDocument
     attr: NotRequired[str]
+    matches: NotRequired[list[dict[str, str]]]
 
 
 class SimpleSearchResults(TypedDict):
@@ -705,7 +718,11 @@ def make_query(
 
 
 def make_query_for_simple(
-    hint_string: str, hint_entity_name: str | None, exclude_entity_names: list[str], offset: int
+    hint_string: str,
+    hint_entity_name: str | None,
+    exclude_entity_names: list[str],
+    offset: int,
+    include_matches: bool = False,
 ) -> dict[str, Any]:
     """Create a search query for Elasticsearch.
 
@@ -729,7 +746,7 @@ def make_query_for_simple(
         should=[
             _field_query(Match, EntryIndexField.NAME, hint_string),
             _make_entry_name_query(hint_string),
-            _make_attr_query_for_simple(hint_string),
+            _make_attr_query_for_simple(hint_string, include_matches),
         ]
     )
     must.append(hint_query)
@@ -972,7 +989,7 @@ def _make_referral_entity_query(referral_entity_id: int) -> Query:
     )
 
 
-def _make_attr_query_for_simple(hint_string: str) -> Query:
+def _make_attr_query_for_simple(hint_string: str, include_matches: bool = False) -> Query:
     """Create a search query for the AttributeValue in simple search.
 
     Divides the search string with OR.
@@ -1006,11 +1023,18 @@ def _make_attr_query_for_simple(hint_string: str) -> Query:
             )
         attr_or_queries.append(Bool(filter=attr_and_queries))
 
+    inner_hits: dict[str, Any] = {"_source": [EntryIndexField.ATTR_NAME.value]}
+    if include_matches:
+        inner_hits = {
+            "_source": [EntryIndexField.ATTR_NAME.value, EntryIndexField.ATTR_VALUE.value],
+            "size": 100,
+        }
+
     return Bool(
         filter=Nested(
             path=EntryIndexPath.ATTR.value,
             query=Bool(should=attr_or_queries),
-            inner_hits={"_source": [EntryIndexField.ATTR_NAME.value]},
+            inner_hits=inner_hits,
         )
     )
 
@@ -1181,27 +1205,8 @@ def _make_an_attribute_filter(hint: AttrHint, keyword: str) -> Query:
     """
     cond_attr: list[Query] = [_field_query(Term, EntryIndexField.ATTR_NAME, hint.name)]
 
-    date_results = _is_date(keyword)
-    if date_results:
-        date_params: dict[str, str] = {"format": "yyyy-MM-dd"}
-        for range_check, date_obj in date_results:
-            match range_check:
-                case "<":
-                    # search of before date user specified
-                    date_params["lt"] = date_obj.strftime("%Y-%m-%d")
-                case ">":
-                    # search of after date user specified
-                    date_params["gt"] = date_obj.strftime("%Y-%m-%d")
-                case "~":
-                    # search of date range user specified
-                    start_date, end_date = date_obj
-                    date_params["gte"] = start_date.strftime("%Y-%m-%d")
-                    date_params["lte"] = end_date.strftime("%Y-%m-%d")
-                case _:
-                    # search of exact day
-                    date_params["gte"] = date_obj.strftime("%Y-%m-%d")
-                    date_params["lte"] = date_obj.strftime("%Y-%m-%d")
-
+    date_params = _date_range_params(keyword)
+    if date_params:
         date_cond = _field_query(Range, EntryIndexField.ATTR_DATE_VALUE, date_params)
         str_cond = _field_query(Regexp, EntryIndexField.ATTR_VALUE, _get_regex_pattern(keyword))
 
@@ -1401,6 +1406,26 @@ def make_search_results(
             continue
         ordered_hits.append((entry, hit["_source"]))
 
+    # Referral links remain visible regardless of access to the linked item's details.
+    # Resolve active links and current names in one database query.
+    active_referrals: dict[int, AdvancedSearchResultRecordIdNamePair] = {}
+    reader = ACLReader(user) if user is not None and hint_referral is not None else None
+    if reader is not None:
+        referral_ids = {
+            referral["id"]
+            for _, entry_info in ordered_hits
+            for referral in entry_info.get("referrals", [])
+        }
+        referral_entries = Entry.objects.filter(
+            id__in=referral_ids, is_active=True, schema__is_active=True
+        ).select_related("schema")
+        for referral in referral_entries:
+            active_referrals[referral.id] = {
+                "id": referral.id,
+                "name": referral.name,
+                "schema": {"id": referral.schema.id, "name": referral.schema.name},
+            }
+
     for entry, entry_info in ordered_hits:
         record = AdvancedSearchResultRecord(
             entity={"id": entry.schema.id, "name": entry.schema.name},
@@ -1410,9 +1435,18 @@ def make_search_results(
         )
 
         if hint_referral is not None:
-            record.referrals = cast(
-                list[AdvancedSearchResultRecordIdNamePair], entry_info.get("referrals", [])
-            )
+            if user is None:
+                record.referrals = cast(
+                    list[AdvancedSearchResultRecordIdNamePair], entry_info.get("referrals", [])
+                )
+            else:
+                record.referrals = []
+                if reader is not None and reader.has_permission(entry, ACLType.Readable):
+                    record.referrals = [
+                        active_referrals[referral["id"]]
+                        for referral in entry_info.get("referrals", [])
+                        if referral["id"] in active_referrals
+                    ]
 
         # Check for has permission to Entry. But it will be omitted when user is None.
         if (
@@ -1584,7 +1618,9 @@ def make_search_results(
     return results
 
 
-def make_search_results_for_simple(res: SimpleSearchResponse) -> SimpleSearchResults:
+def make_search_results_for_simple(
+    res: SimpleSearchResponse, include_matches: bool = False
+) -> SimpleSearchResults:
     result: SimpleSearchResults = {
         "ret_count": res["hits"]["total"]["value"],
         "ret_values": [],
@@ -1597,100 +1633,93 @@ def make_search_results_for_simple(res: SimpleSearchResponse) -> SimpleSearchRes
             "schema": resp_entry["_source"]["entity"],
         }
 
-        for resp_entry_attr in resp_entry["inner_hits"]["attr"]["hits"]["hits"]:
-            ret_value["attr"] = resp_entry_attr["_source"]["name"]
-            break
+        inner_hits = (
+            resp_entry.get("inner_hits", {}).get("attr", {}).get("hits", {}).get("hits", [])
+        )
+        if inner_hits:
+            ret_value["attr"] = inner_hits[0]["_source"]["name"]
+        if include_matches:
+            # Values remain internal until the API checks the requesting user's ACL.
+            ret_value["matches"] = [
+                {
+                    "name": hit["_source"]["name"],
+                    "value": str(value)
+                    if (value := hit["_source"].get("value")) is not None
+                    else "",
+                }
+                for hit in inner_hits
+            ]
 
         result["ret_values"].append(ret_value)
 
     return result
 
 
-def _is_date_check(value: str) -> tuple[str, datetime | tuple[datetime, datetime]] | None:
-    def _parse_basic_iso8601(value: str) -> datetime | None:
-        """Parse a basic ISO 8601 formatted date string
-
-        Only supports YYYY-MM-DDThh:mm:ss format.
-        The 'T' character must be used as the separator between date and time.
-        Returns a datetime object if successful, None if parsing fails.
-        """
-        try:
-            return datetime.fromisoformat(value)
-        except ValueError:
-            return None
-
-    # First check for ISO 8601 format
-    operator = ""
-    iso_value = value
-
-    # Check if there's a comparison operator
-    if value and value[0] in ["<", ">"]:
-        operator = value[0]
-        iso_value = value[1:]
-
-    # Check if there's a date range
-    if "~" in iso_value:
-        date_parts = iso_value.split("~")
-        if len(date_parts) == 2:
-            start_datetime = _parse_basic_iso8601(date_parts[0].strip())
-            end_datetime = _parse_basic_iso8601(date_parts[1].strip())
-            if start_datetime and end_datetime:
-                # Ensure start date is not after end date
-                if start_datetime <= end_datetime:
-                    return "~", (start_datetime, end_datetime)
-
-    # Check for single ISO 8601 format
-    iso_datetime = _parse_basic_iso8601(iso_value)
-    if iso_datetime:
-        return operator, iso_datetime
-
-    # Check for legacy date format
+def _parse_search_date(value: str) -> date | None:
+    """Preserve the distinction between a calendar date and an instant at midnight."""
+    if not value[:1].isdigit():
+        return None
     try:
-        for delimiter in ["-", "/"]:
-            date_format = f"%Y{delimiter}%m{delimiter}%d"
-
-            # Detect date range separated by tilde (~)
-            if "~" in value:
-                date_parts = value.split("~")
-                if len(date_parts) == 2:
-                    # Verify both dates have the same format
-                    start_date_match = re.match(
-                        r"^[0-9]{4}%(del)s[0-9]+%(del)s[0-9]+" % {"del": delimiter},
-                        date_parts[0].strip(),
-                    )
-                    end_date_match = re.match(
-                        r"^[0-9]{4}%(del)s[0-9]+%(del)s[0-9]+" % {"del": delimiter},
-                        date_parts[1].strip(),
-                    )
-
-                    if start_date_match and end_date_match:
-                        start_date = datetime.strptime(date_parts[0].strip(), date_format)
-                        end_date = datetime.strptime(date_parts[1].strip(), date_format)
-
-                        # Validate start date is not after end date
-                        if start_date <= end_date:
-                            return ("~", (start_date, end_date))
-
-            # Process existing date searches with < and > operators
-            if re.match(r"^[<>]?[0-9]{4}%(del)s[0-9]+%(del)s[0-9]+" % {"del": delimiter}, value):
-                if value[0] in ["<", ">"]:
-                    return (
-                        value[0],
-                        datetime.strptime(value[1:].split(" ")[0], date_format),
-                    )
-                else:
-                    return "", datetime.strptime(value.split(" ")[0], date_format)
-
+        return date.fromisoformat(value)
     except ValueError:
-        # datetime.strptime raises ValueError when format matches but contains invalid date values
+        pass
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        pass
+
+    # The legacy calendar formats also accept single-digit months and days.
+    try:
+        return datetime.strptime(value, "%Y/%m/%d" if "/" in value else "%Y-%m-%d").date()
+    except ValueError:
         return None
 
-    return None
+
+def _date_bound(value: date, end_of_unit: bool) -> datetime:
+    """Return the start or end of the specified second or UTC calendar day."""
+    boundary = time.max if end_of_unit else time.min
+    if isinstance(value, datetime):
+        return value.replace(microsecond=boundary.microsecond, tzinfo=value.tzinfo or UTC)
+    return datetime.combine(value, boundary, tzinfo=UTC)
 
 
-def _is_date(value: str) -> list[Any] | None:
-    # checks all specified value is date format
-    result = [_is_date_check(x) for x in value.split(" ") if x]
+def _is_date_check(value: str) -> tuple[str, date | tuple[date, date]] | None:
+    operator = value[:1] if value.startswith(("<", ">")) else ""
+    start, separator, end = value.removeprefix(operator).partition("~")
+    start_date = _parse_search_date(start.strip())
+    if start_date is None:
+        return None
+    if not separator:
+        return operator, start_date
 
-    # If result is not empty and all value is date, this returns the result
-    return result if result and all(result) else None
+    # Both ends of a legacy slash-delimited range must use the same format.
+    if ("/" in start) != ("/" in end):
+        return None
+    end_date = _parse_search_date(end.strip())
+    if end_date is None or _date_bound(start_date, end_of_unit=False) > _date_bound(
+        end_date, end_of_unit=True
+    ):
+        return None
+    return "~", (start_date, end_date)
+
+
+def _date_range_params(keyword: str) -> dict[str, str]:
+    params: dict[str, str] = {}
+    for token in re.sub(r"\s*~\s*", "~", keyword).split():
+        condition = _is_date_check(token)
+        if condition is None:
+            return {}
+        operator, value = condition
+        if isinstance(value, tuple):
+            bounds = [("gte", value[0]), ("lte", value[1])]
+        elif operator == "<":
+            bounds = [("lt", value)]
+        elif operator == ">":
+            bounds = [("gt", value)]
+        else:
+            bounds = [("gte", value), ("lte", value)]
+
+        for op, bound in bounds:
+            instant = _date_bound(bound, end_of_unit=op in ("gt", "lte"))
+            params[op] = instant.isoformat(timespec="milliseconds")
+    return params

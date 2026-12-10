@@ -26,6 +26,7 @@ import {
   editTriggerPath,
   entitiesPath,
   entityEntriesPath,
+  entityDifferencePath,
   entityHistoryPath,
   entryDetailsPath,
   entryEditPath,
@@ -44,8 +45,10 @@ import {
   newRolePath,
   newTriggerPath,
   newUserPath,
+  networkPath,
   restoreEntryPath,
   rolePath,
+  roleHistoryPath,
   rolesPath,
   showEntryHistoryPath,
   topPath,
@@ -91,6 +94,9 @@ const CategoryListPage = lazy(() =>
 const DashboardPage = lazy(() =>
   import("pages/DashboardPage").then((m) => ({ default: m.DashboardPage })),
 );
+const NetworkPage = lazy(() =>
+  import("pages/NetworkPage").then((m) => ({ default: m.NetworkPage })),
+);
 const EntryCopyPage = lazy(() =>
   import("pages/EntryCopyPage").then((m) => ({ default: m.EntryCopyPage })),
 );
@@ -117,6 +123,11 @@ const EntryRestorePage = lazy(() =>
 );
 const EntityEditPage = lazy(() =>
   import("pages/EntityEditPage").then((m) => ({ default: m.EntityEditPage })),
+);
+const EntityDifferencePage = lazy(() =>
+  import("pages/EntityDifferencePage").then((m) => ({
+    default: m.EntityDifferencePage,
+  })),
 );
 const EntityHistoryPage = lazy(() =>
   import("pages/EntityHistoryPage").then((m) => ({
@@ -146,6 +157,10 @@ const JobListPage = lazy(() =>
 const LoginPage = lazy(() =>
   import("pages/LoginPage").then((m) => ({ default: m.LoginPage })),
 );
+const RoleHistoryPage = lazy(() =>
+  import("pages/RoleHistoryPage").then((m) => ({ default: m.RoleHistoryPage })),
+);
+
 const RoleEditPage = lazy(() =>
   import("pages/RoleEditPage").then((m) => ({ default: m.RoleEditPage })),
 );
@@ -175,6 +190,7 @@ const ErrorBridge: FC = () => {
 };
 
 interface Props {
+  headerAddon?: ReactNode;
   customRoutes?: {
     path: string;
     element: ReactNode;
@@ -187,6 +203,7 @@ interface Props {
 }
 
 export const AppRouter: FC<Props> = ({
+  headerAddon,
   customRoutes,
   customIframeRoutes,
   pluginMap = new Map(),
@@ -228,7 +245,7 @@ export const AppRouter: FC<Props> = ({
           path="/"
           element={
             <>
-              <Header />
+              <Header headerAddon={headerAddon} />
               {/* page chunks resolved by the routes below are shown here */}
               <Suspense fallback={<Loading />}>
                 <Outlet />
@@ -248,6 +265,7 @@ export const AppRouter: FC<Props> = ({
           />
           <Route path={listCategoryPath()} element={<CategoryListPage />} />
           <Route path={advancedSearchPath()} element={<AdvancedSearchPage />} />
+          <Route path={networkPath()} element={<NetworkPage />} />
           <Route
             path={advancedSearchResultPath()}
             element={<AdvancedSearchResultsPage />}
@@ -284,6 +302,10 @@ export const AppRouter: FC<Props> = ({
             }
           />
           <Route
+            path={entityDifferencePath(":entityId")}
+            element={<EntityDifferencePage />}
+          />
+          <Route
             path={entityHistoryPath(":entityId")}
             element={<EntityHistoryPage />}
           />
@@ -315,6 +337,10 @@ export const AppRouter: FC<Props> = ({
           <Route path={newUserPath()} element={<UserEditPage />} />
           <Route path={userPath(":userId")} element={<UserEditPage />} />
           <Route path={usersPath()} element={<UserListPage />} />
+          <Route
+            path={roleHistoryPath(":roleId")}
+            element={<RoleHistoryPage />}
+          />
           <Route path={newRolePath()} element={<RoleEditPage />} />
           <Route path={rolePath(":roleId")} element={<RoleEditPage />} />
           <Route path={rolesPath()} element={<RoleListPage />} />

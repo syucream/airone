@@ -2,6 +2,7 @@ export const basePath = "/ui/";
 
 export const loginPath = () => "/auth/login/";
 export const topPath = () => basePath;
+export const networkPath = () => basePath + "network/";
 export const iframePath = () => basePath + "iframe/";
 export const iframeLoginCompletePath = () => iframePath() + "login-complete/";
 export const advancedSearchPath = () => basePath + "advanced_search";
@@ -34,7 +35,7 @@ export const entityEntriesPath = (entityId: number | string) =>
   basePath + `entities/${entityId}/entries`;
 export const restoreEntryPath = (entityId: number | string, keyword?: string) =>
   basePath +
-  `entities/${entityId}/restore${keyword != null ? "?query=" + keyword : ""}`;
+  `entities/${entityId}/restore${keyword != null ? "?" + new URLSearchParams({ query: keyword }) : ""}`;
 export const showEntryHistoryPath = (
   entityId: number | string,
   entryId: number | string,
@@ -43,6 +44,8 @@ export const showEntryHistoryPath = (
 // entities
 export const entityHistoryPath = (entityId: number | string) =>
   basePath + `entities/${entityId}/history`;
+export const entityDifferencePath = (entityId: number | string) =>
+  basePath + `entities/${entityId}/difference`;
 export const listAliasPath = (entityId: number | string) =>
   basePath + `entities/${entityId}/alias`;
 export const newEntityPath = () => basePath + "entities/new";
@@ -79,3 +82,6 @@ export const newCategoryPath = () => basePath + "categories/new";
 export const listCategoryPath = () => basePath + "categories/list";
 export const editCategoryPath = (categoryId: number | string) =>
   basePath + `categories/${categoryId}/edit`;
+
+export const roleHistoryPath = (roleId: number | string) =>
+  `/ui/roles/${roleId}/history`;

@@ -30,12 +30,21 @@ class RoleGroupSerializer(serializers.ModelSerializer[Group]):
         ]
 
 
+class RolePermissionSerializer(serializers.Serializer[Any]):
+    type = serializers.CharField()
+    id = serializers.IntegerField()
+    model_name = serializers.CharField()
+    name = serializers.CharField()
+    permission = serializers.CharField()
+
+
 class RoleSerializer(serializers.ModelSerializer[Role]):
     users = serializers.SerializerMethodField()
     groups = serializers.SerializerMethodField()
     admin_users = serializers.SerializerMethodField()
     admin_groups = serializers.SerializerMethodField()
     is_editable = serializers.SerializerMethodField(method_name="get_is_editable", read_only=True)
+    permissions = serializers.SerializerMethodField()
 
     class Meta:
         model = Role
@@ -49,6 +58,7 @@ class RoleSerializer(serializers.ModelSerializer[Role]):
             "admin_users",
             "admin_groups",
             "is_editable",
+            "permissions",
         ]
 
     @extend_schema_field(RoleUserSerializer(many=True))
@@ -73,6 +83,39 @@ class RoleSerializer(serializers.ModelSerializer[Role]):
             current_user, list(obj.admin_users.all()), list(obj.admin_groups.all())
         )
 
+    @extend_schema_field(RolePermissionSerializer(many=True))
+    def get_permissions(self, obj: Role) -> list[dict[str, Any]]:
+        permissions = list(obj.permissions.all())
+        permission_obj_ids = [
+            permission.get_objid()  # type: ignore[attr-defined]
+            for permission in permissions
+        ]
+        objects = ACLBase.objects.in_bulk(permission_obj_ids)
+        result = []
+        for permission, obj_id in zip(permissions, permission_obj_ids, strict=True):
+            acl_object = objects.get(obj_id)
+            if acl_object is None or not acl_object.is_active:
+                continue
+            target = cast(Any, acl_object.get_subclass_object())
+            model_name = "-"
+            match type(target).__name__:
+                case "EntityAttr":
+                    model_name = target.parent_entity.name
+                case "Entry":
+                    model_name = target.schema.name
+                case "Attribute":
+                    model_name = target.schema.parent_entity.name
+            result.append(
+                {
+                    "type": type(target).__name__,
+                    "id": target.pk,
+                    "model_name": model_name,
+                    "name": target.name,
+                    "permission": permission.name,
+                }
+            )
+        return result
+
 
 class RoleCreateUpdateSerializer(serializers.ModelSerializer[Role]):
     class Meta:
@@ -86,6 +129,18 @@ class RoleCreateUpdateSerializer(serializers.ModelSerializer[Role]):
             "admin_users",
             "admin_groups",
         ]
+
+    def create(self, validated_data: dict[str, Any]) -> Role:
+        members = {
+            key: validated_data.pop(key, [])
+            for key in ("users", "groups", "admin_users", "admin_groups")
+        }
+        role = Role(**validated_data)
+        role._history_user = self.context["request"].user
+        role.save()
+        for key, values in members.items():
+            getattr(role, key).set(values)
+        return role
 
     def validate(self, role: OrderedDict[str, Any]) -> OrderedDict[str, Any]:
         if not role.get("admin_users") and not role.get("admin_groups"):
@@ -226,3 +281,44 @@ class RoleImportSerializer(serializers.ListSerializer[Role]):
         if errors:
             raise serializers.ValidationError({"roles": errors})
         return roles
+
+
+class RoleHistorySerializer(serializers.Serializer[Any]):
+    history_id = serializers.IntegerField(read_only=True)
+    history_source = serializers.ChoiceField(choices=["role", "permission"])
+    history_date = serializers.DateTimeField()
+    history_user: serializers.SlugRelatedField[User] = serializers.SlugRelatedField(
+        slug_field="username", read_only=True, allow_null=True
+    )
+    history_type = serializers.ChoiceField(
+        choices=[("+", "Created"), ("~", "Changed"), ("-", "Deleted")]
+    )
+    history_change_reason = serializers.CharField(allow_null=True, required=False)
+    name = serializers.CharField()
+    description = serializers.CharField(allow_blank=True, required=False)
+    is_active = serializers.BooleanField(required=False)
+    relations = serializers.DictField(read_only=True)
+
+
+class RoleRestoreSerializer(serializers.Serializer[Any]):
+    history_id = serializers.IntegerField(min_value=1)
+    history_source = serializers.ChoiceField(choices=["role", "permission"], default="role")
+
+
+class RoleJobSerializer(serializers.Serializer[Any]):
+    job_id = serializers.IntegerField()
+
+
+class RoleHistoryTargetSerializer(serializers.Serializer[Any]):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    is_active = serializers.BooleanField()
+    is_editable = serializers.BooleanField()
+
+
+class RoleHistoryListSerializer(serializers.Serializer[Any]):
+    role = RoleHistoryTargetSerializer()
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = RoleHistorySerializer(many=True)
