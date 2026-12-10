@@ -22,11 +22,14 @@ import { Link } from "react-router";
 
 import { usePagodaSWR } from "../../hooks/usePagodaSWR";
 import { aironeApiClient } from "../../repository/AironeApiClient";
+import { AironeLink } from "../common/AironeLink";
 import { Confirmable } from "../common/Confirmable";
 import { Loading } from "../common/Loading";
 
-import { rolePath } from "routes/Routes";
+import { useTranslation } from "hooks/useTranslation";
+import { groupPath, rolePath, userPath } from "routes/Routes";
 import { ServerContext } from "services";
+import { getGroupDisplayName } from "services/GroupUtil";
 
 const StyledList = styled(List)(() => ({
   padding: "0",
@@ -42,23 +45,25 @@ const StyledIconButton = styled(IconButton)(({ theme }) => ({
 
 const RoleListContent: FC = () => {
   const { enqueueSnackbar } = useSnackbar();
+  const { t } = useTranslation();
   const { data: roles, mutate: refreshRoles } = usePagodaSWR(
     ["roles"],
     () => aironeApiClient.getRoles(),
     { suspense: true },
   );
 
+  const isSuperuser = ServerContext.getInstance()?.user?.isSuperuser ?? false;
   const isReadonly = ServerContext.getInstance()?.user?.isReadonly ?? false;
 
   const handleDelete = async (roleId: number) => {
     try {
       await aironeApiClient.deleteRole(roleId);
-      enqueueSnackbar(`ロールの削除が完了しました`, {
+      enqueueSnackbar(t("role.list.deleteSuccess"), {
         variant: "success",
       });
       refreshRoles();
     } catch (e) {
-      enqueueSnackbar("ロールの削除が失敗しました", {
+      enqueueSnackbar(t("role.list.deleteFailure"), {
         variant: "error",
       });
     }
@@ -68,11 +73,21 @@ const RoleListContent: FC = () => {
     <Table data-testid="RoleList">
       <TableHead>
         <TableRow sx={{ backgroundColor: "#455A64" }}>
-          <TableCell sx={{ color: "#FFFFFF" }}>ロール</TableCell>
-          <TableCell sx={{ color: "#FFFFFF" }}>備考</TableCell>
-          <TableCell sx={{ color: "#FFFFFF" }}>登録ユーザ・グループ</TableCell>
-          <TableCell sx={{ color: "#FFFFFF" }}>削除</TableCell>
-          <TableCell sx={{ color: "#FFFFFF" }}>編集</TableCell>
+          <TableCell sx={{ color: "#FFFFFF" }}>
+            {t("role.list.roleColumn")}
+          </TableCell>
+          <TableCell sx={{ color: "#FFFFFF" }}>
+            {t("role.list.descriptionColumn")}
+          </TableCell>
+          <TableCell sx={{ color: "#FFFFFF" }}>
+            {t("role.list.membersColumn")}
+          </TableCell>
+          <TableCell sx={{ color: "#FFFFFF" }}>
+            {t("role.list.deleteColumn")}
+          </TableCell>
+          <TableCell sx={{ color: "#FFFFFF" }}>
+            {t("role.list.editColumn")}
+          </TableCell>
         </TableRow>
       </TableHead>
       <TableBody>
@@ -85,14 +100,34 @@ const RoleListContent: FC = () => {
                 {role.users.map((user) => (
                   <StyledListItem key={user.id}>
                     <Typography ml="58px" my="4px">
-                      {user.username}
+                      {isSuperuser ? (
+                        <AironeLink
+                          to={userPath(user.id)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {user.username}
+                        </AironeLink>
+                      ) : (
+                        user.username
+                      )}
                     </Typography>
                   </StyledListItem>
                 ))}
                 {role.groups.map((group) => (
                   <StyledListItem key={group.id}>
-                    <Typography ml="58px" my="4px">
-                      {group.name}
+                    <Typography title={group.name} ml="58px" my="4px">
+                      {isSuperuser ? (
+                        <AironeLink
+                          to={groupPath(group.id)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {getGroupDisplayName(group)}
+                        </AironeLink>
+                      ) : (
+                        getGroupDisplayName(group)
+                      )}
                     </Typography>
                   </StyledListItem>
                 ))}
@@ -110,9 +145,21 @@ const RoleListContent: FC = () => {
                           borderRadius: "12px",
                         }}
                       >
-                        管理者
+                        {t("role.list.adminBadge")}
                       </Box>
-                      <Typography>{user.username}</Typography>
+                      <Typography>
+                        {isSuperuser ? (
+                          <AironeLink
+                            to={userPath(user.id)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {user.username}
+                          </AironeLink>
+                        ) : (
+                          user.username
+                        )}
+                      </Typography>
                     </Box>
                   </StyledListItem>
                 ))}
@@ -130,9 +177,21 @@ const RoleListContent: FC = () => {
                           borderRadius: "12px",
                         }}
                       >
-                        管理者
+                        {t("role.list.adminBadge")}
                       </Box>
-                      <Typography>{group.name}</Typography>
+                      <Typography title={group.name}>
+                        {isSuperuser ? (
+                          <AironeLink
+                            to={groupPath(group.id)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {getGroupDisplayName(group)}
+                          </AironeLink>
+                        ) : (
+                          getGroupDisplayName(group)
+                        )}
+                      </Typography>
                     </Box>
                   </StyledListItem>
                 ))}
@@ -142,20 +201,22 @@ const RoleListContent: FC = () => {
               <Confirmable
                 componentGenerator={(handleOpen) => (
                   <StyledIconButton
-                    aria-label={`${role.name}を削除`}
+                    aria-label={t("role.list.deleteAriaLabel", {
+                      name: role.name,
+                    })}
                     disabled={!role.isEditable || isReadonly}
                     onClick={handleOpen}
                   >
                     <DeleteOutlineIcon />
                   </StyledIconButton>
                 )}
-                dialogTitle="本当に削除しますか？"
+                dialogTitle={t("role.list.deleteConfirm")}
                 onClickYes={() => handleDelete(role.id)}
               />
             </TableCell>
             <TableCell>
               <StyledIconButton
-                aria-label={`${role.name}を編集`}
+                aria-label={t("role.list.editAriaLabel", { name: role.name })}
                 disabled={!role.isEditable || isReadonly}
                 component={Link}
                 to={rolePath(role.id)}

@@ -8,13 +8,16 @@ from pydantic import ValidationError as PydanticValidationError
 from rest_framework import serializers
 from rest_framework.exceptions import APIException, ErrorDetail, ParseError, ValidationError
 from rest_framework.parsers import BaseParser
+from rest_framework.permissions import BasePermission
 from rest_framework.renderers import BaseRenderer
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.utils.serializer_helpers import ReturnDict, ReturnList
-from rest_framework.views import exception_handler
+from rest_framework.views import APIView, exception_handler
 from yaml import SafeDumper
 
 from airone.lib.log import Logger
+from common.lib.import_detector import UnknownImportFormatError, unwrap_envelope
 from user.models import User
 
 SafeDumper.add_representer(OrderedDict, yaml.representer.SafeRepresenter.represent_dict)
@@ -47,6 +50,27 @@ class YAMLParser(BaseParser):
             return loaded
         except (ValueError, yaml.parser.ParserError, yaml.scanner.ScannerError) as exc:
             raise ParseError("YAML parse error - %s" % str(exc))
+
+
+class EnvelopeYAMLParser(YAMLParser):
+    """
+    Parses an export file and returns only its payload, dropping the import_type envelope.
+
+    Files without the envelope are returned unchanged.
+    """
+
+    def parse(
+        self,
+        stream: IO[bytes],
+        media_type: str | None = None,
+        parser_context: "Mapping[str, Any] | None" = None,
+    ) -> Any:
+        loaded = super().parse(stream, media_type, parser_context)
+        try:
+            _, payload = unwrap_envelope(loaded)
+        except UnknownImportFormatError as exc:
+            raise ParseError(str(exc))
+        return payload
 
 
 class YAMLRenderer(BaseRenderer):
@@ -200,6 +224,16 @@ def custom_exception_handler(exc: Exception, context: dict[str, Any]) -> Respons
     return response
 
 
+class IsSuperuser(BasePermission):
+    """
+    Lets only superusers through. It is for operations that can rewrite any user,
+    group or role, such as importing them.
+    """
+
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        return bool(request.user.is_authenticated and request.user.is_superuser)
+
+
 class AironeUserDefault(serializers.CurrentUserDefault):
     """
     It enables to get user from the custom field in the context.
@@ -214,3 +248,16 @@ class AironeUserDefault(serializers.CurrentUserDefault):
 
         result: User = super().__call__(serializer_field)
         return result
+
+
+def get_bound_parent(
+    field: serializers.Field[Any, Any, Any, Any],
+) -> "serializers.BaseSerializer[Any] | None":
+    """Return the serializer ``field`` is bound to, or None before bind().
+
+    DRF assigns ``Field.parent = None`` in ``__init__`` and only sets the real parent
+    in ``bind()``, but the stubs declare the attribute as always present. Reading it
+    through this helper keeps the "not bound yet" case visible to the type checker.
+    """
+    parent: serializers.BaseSerializer[Any] | None = getattr(field, "parent", None)
+    return parent

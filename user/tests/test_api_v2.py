@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 
 import yaml
 from django.contrib.auth.tokens import default_token_generator
+from django.core import mail
+from django.test import override_settings
 from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
@@ -12,13 +14,16 @@ from rest_framework import status
 from rest_framework.authtoken.models import Token
 
 from airone.lib.acl import ACLType
-from airone.lib.test import AironeViewTest, with_airone_settings
+from airone.lib.test import AironeViewTest, DisableStderr, load_export_payload, with_airone_settings
 from airone.lib.types import (
     AttrType,
 )
+from common.lib.import_detector import ImportType
+from common.tests.compat import post_import
 from entry import tasks as entry_tasks
 from entry.models import Entry
 from group.models import Group
+from job.models import Job, JobStatus
 from role.models import Role
 from user.api_v2.views import UserActivityAPI
 from user.models import User
@@ -147,8 +152,18 @@ class ViewTest(AironeViewTest):
         self.assertEqual(
             body["groups"],
             [
-                {"id": child_group.id, "name": "child_group", "is_direct": True},
-                {"id": parent_group.id, "name": "parent_group", "is_direct": False},
+                {
+                    "id": child_group.id,
+                    "name": "child_group",
+                    "display_name": "",
+                    "is_direct": True,
+                },
+                {
+                    "id": parent_group.id,
+                    "name": "parent_group",
+                    "display_name": "",
+                    "is_direct": False,
+                },
             ],
         )
         self.assertEqual(
@@ -159,7 +174,9 @@ class ViewTest(AironeViewTest):
                     "name": "admin_role",
                     "is_direct": False,
                     "is_admin": True,
-                    "via_groups": [{"id": parent_group.id, "name": "parent_group"}],
+                    "via_groups": [
+                        {"id": parent_group.id, "name": "parent_group", "display_name": ""}
+                    ],
                 },
                 {
                     "id": direct_role.id,
@@ -173,7 +190,9 @@ class ViewTest(AironeViewTest):
                     "name": "group_role",
                     "is_direct": False,
                     "is_admin": False,
-                    "via_groups": [{"id": child_group.id, "name": "child_group"}],
+                    "via_groups": [
+                        {"id": child_group.id, "name": "child_group", "display_name": ""}
+                    ],
                 },
             ],
         )
@@ -332,6 +351,7 @@ class ViewTest(AironeViewTest):
             "email": "newuser@example.com",
             "password": "secret-pass",
             "is_superuser": False,
+            "is_readonly": True,
         }
         resp = self.client.post(
             "/user/api/v2/",
@@ -359,6 +379,90 @@ class ViewTest(AironeViewTest):
         self.assertEqual(
             resp.json()["username"][0]["message"], "A user with that username already exists."
         )
+
+    def test_update_user_cannot_grant_superuser_to_themselves(self):
+        """A non-superuser must not be able to escalate through a self-update."""
+        login_user = self.guest_login()
+
+        resp = self.client.put(
+            "/user/api/v2/%d/" % login_user.id,
+            json.dumps(
+                {
+                    "username": login_user.username,
+                    "email": "guest@example.com",
+                    "is_superuser": True,
+                }
+            ),
+            "application/json",
+        )
+        self.assertEqual(resp.status_code, 403)
+
+        login_user.refresh_from_db()
+        self.assertFalse(login_user.is_superuser)
+
+    def test_update_user_cannot_change_own_username(self):
+        """Renaming users is reserved for administrators."""
+        login_user = self.guest_login()
+
+        resp = self.client.put(
+            "/user/api/v2/%d/" % login_user.id,
+            json.dumps(
+                {
+                    "username": "renamed-by-myself",
+                    "email": "guest@example.com",
+                    "is_superuser": False,
+                }
+            ),
+            "application/json",
+        )
+        self.assertEqual(resp.status_code, 403)
+
+        login_user.refresh_from_db()
+        self.assertEqual(login_user.username, "guest")
+
+    def test_update_user_with_unchanged_is_superuser(self):
+        """A normal self-update (is_superuser is false) has to keep working."""
+        login_user = self.guest_login()
+
+        resp = self.client.put(
+            "/user/api/v2/%d/" % login_user.id,
+            json.dumps(
+                {
+                    "username": login_user.username,
+                    "email": "guest@example.com",
+                    "is_superuser": False,
+                    "token_lifetime": 3600,
+                }
+            ),
+            "application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+
+        login_user.refresh_from_db()
+        self.assertEqual(login_user.email, "guest@example.com")
+        self.assertEqual(login_user.token_lifetime, 3600)
+        self.assertFalse(login_user.is_superuser)
+
+    def test_update_user_is_superuser_by_superuser(self):
+        """A superuser is still allowed to grant the privilege to others."""
+        self.admin_login()
+        user = self._create_user("user")
+
+        resp = self.client.put(
+            "/user/api/v2/%d/" % user.id,
+            json.dumps(
+                {
+                    "username": user.username,
+                    "email": "user@example.com",
+                    "is_superuser": True,
+                }
+            ),
+            "application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+
+        user.refresh_from_db()
+        self.assertTrue(user.is_superuser)
 
     def test_delete_user(self):
         self.admin_login()
@@ -435,7 +539,7 @@ class ViewTest(AironeViewTest):
         self._create_group("Group2")
 
         fp = self.open_fixture_file("import_user.yaml")
-        resp = self.client.post("/user/api/v2/import/", fp.read(), content_type="application/yaml")
+        resp = post_import(self, "/user/api/v2/import/", fp.read(), content_type="application/yaml")
 
         self.assertEqual(resp.status_code, 200)
 
@@ -443,6 +547,29 @@ class ViewTest(AironeViewTest):
 
         self.assertEqual(user1.email, "user1@example.com")
         self.assertEqual(user1.groups.count(), 2)
+
+    def test_import_by_non_superuser_is_forbidden(self):
+        admin = User.objects.create(username="admin", email="admin@example.com", is_superuser=True)
+        group = self._create_group("Group1")
+        self.guest_login()
+
+        body = yaml.dump(
+            [
+                {
+                    "id": admin.id,
+                    "username": "admin",
+                    "email": "attacker@example.com",
+                    "groups": "",
+                },
+                {"username": "guest", "email": "guest@example.com", "groups": "Group1"},
+            ]
+        )
+        resp = post_import(self, "/user/api/v2/import/", body, content_type="application/yaml")
+
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        admin.refresh_from_db()
+        self.assertEqual(admin.email, "admin@example.com")
+        self.assertFalse(group.user_set.exists())
 
     def test_export(self):
         self.admin_login()
@@ -457,14 +584,23 @@ class ViewTest(AironeViewTest):
         user2 = self._create_user("user2")
         user2.groups.add(group1)
 
-        resp = self.client.get("/user/api/v2/export/")
+        with patch.object(Job, "run") as enqueue:
+            resp = self.client.post("/user/api/v2/export")
+        enqueue.assert_called_once_with()
+        self.assertEqual(resp.status_code, 202)
+        self.assertNotIn("Content-Disposition", resp)
+        job = Job.objects.get(id=resp.json()["id"])
+        job.run(will_delay=False)
+        job.refresh_from_db()
+        self.assertEqual(job.status, JobStatus.DONE)
+        resp = self.client.get(f"/job/api/v2/{job.id}/download")
         self.assertEqual(resp.status_code, 200)
         self.assertRegex(
             resp["Content-Disposition"],
             r'^attachment; filename="user_\d{4}_\d{2}_\d{2}_\d{2}_\d{2}\.yaml"$',
         )
 
-        obj = yaml.load(resp.content, Loader=yaml.SafeLoader)
+        obj = load_export_payload(resp.content, ImportType.USER)
         self.assertTrue(isinstance(obj, list))
         self.assertEqual(len(obj), 3)
 
@@ -482,6 +618,23 @@ class ViewTest(AironeViewTest):
 
         mock_email.assert_called_once()
 
+    @mock.patch("user.api_v2.views.EmailMultiAlternatives")
+    def test_password_reset_does_not_email_ineligible_users(self, mock_email):
+        users = [
+            User.objects.create(username="empty-password", email="empty@example.com"),
+            self._create_user("ldap-user", authenticate_type=User.AuthenticateType.AUTH_TYPE_LDAP),
+        ]
+        for user in users:
+            with self.subTest(username=user.username):
+                resp = self.client.post(
+                    "/user/api/v2/password_reset",
+                    json.dumps({"username": user.username}),
+                    "application/json",
+                )
+                self.assertEqual(resp.status_code, 400)
+
+        mock_email.assert_not_called()
+
     def test_password_reset_with_unknown_user(self):
         params = {
             "username": "unknown",
@@ -490,6 +643,63 @@ class ViewTest(AironeViewTest):
             "/user/api/v2/password_reset", json.dumps(params), "application/json"
         )
         self.assertEqual(resp.status_code, 400)
+
+    def test_password_reset_link_ignores_host_header(self):
+        """
+        Regression test for reset-link poisoning via the Host header (CWE-640).
+        The emailed reset link must be built from the hostname derived from
+        ALLOWED_HOSTS, not from the client-controlled Host header.
+        """
+        user = self._create_user("user")
+        params = {
+            "username": user.username,
+        }
+        # mail.outbox is not cleared between tests in the same run
+        mail.outbox = []
+        with override_settings(
+            ALLOWED_HOSTS=["pagoda.example.com", "attacker.example"], SESSION_COOKIE_SECURE=True
+        ):
+            resp = self.client.post(
+                "/user/api/v2/password_reset",
+                json.dumps(params),
+                "application/json",
+                HTTP_HOST="attacker.example",
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        body = mail.outbox[0].body
+        self.assertIn("https://pagoda.example.com", body)
+        self.assertNotIn("attacker.example", body)
+
+    def test_password_reset_fails_fast_without_concrete_allowed_host(self):
+        """
+        When ALLOWED_HOSTS has no concrete hostname, reset must fail instead
+        of trusting the client-controlled Host header.
+        """
+        user = self._create_user("user")
+        params = {
+            "username": user.username,
+        }
+        # mail.outbox is not cleared between tests in the same run
+        mail.outbox = []
+        with override_settings(ALLOWED_HOSTS=["*"]):
+            with DisableStderr():
+                resp = self.client.post(
+                    "/user/api/v2/password_reset",
+                    json.dumps(params),
+                    "application/json",
+                    HTTP_HOST="attacker.example",
+                )
+
+        self.assertEqual(resp.status_code, 500)
+        # the 500 also triggers Django's AdminEmailHandler error report, so
+        # only assert that no reset email reached the victim's address
+        victim_email = user.email
+        self.assertFalse(
+            any(victim_email in m.to for m in mail.outbox),
+            "reset email must not be sent when failing fast",
+        )
 
     def test_password_reset_confirm(self):
         user = self._create_user("user")
@@ -586,6 +796,59 @@ class ViewTest(AironeViewTest):
             "/user/api/v2/password_reset/confirm", json.dumps(params), "application/json"
         )
         self.assertEqual(resp.status_code, 400)
+
+    def _confirm_password_reset(self, user, password="new-password"):
+        params = {
+            "uidb64": urlsafe_base64_encode(force_bytes(user.pk)),
+            "token": default_token_generator.make_token(user),
+            "password1": password,
+            "password2": password,
+        }
+        return self.client.post(
+            "/user/api/v2/password_reset/confirm", json.dumps(params), "application/json"
+        )
+
+    def test_password_reset_confirm_with_empty_password_user(self):
+        # Accounts without a password (service, LDAP, SSO and imported users)
+        # store an empty password, which has_usable_password() reports as
+        # usable. The reset flow must still refuse them.
+        user = User.objects.create(username="empty-password", email="empty@example.com")
+        self.assertEqual(user.password, "")
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(User.objects.get(id=user.id).password, "")
+
+    def test_password_reset_confirm_with_unusable_password_user(self):
+        user = self._create_user("unusable-password")
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(User.objects.get(id=user.id).has_usable_password())
+
+    def test_password_reset_confirm_with_non_local_user(self):
+        user = self._create_user(
+            "ldap-user", authenticate_type=User.AuthenticateType.AUTH_TYPE_LDAP
+        )
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(User.objects.get(id=user.id).check_password("ldap-user"))
+
+    def test_password_reset_confirm_with_inactive_user(self):
+        user = self._create_user("inactive-user")
+        user.is_active = False
+        user.save(update_fields=["is_active"])
+
+        resp = self._confirm_password_reset(user)
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(User.objects.get(id=user.id).check_password("inactive-user"))
 
     def test_patch_user_password(self):
         user = self.guest_login()
@@ -830,6 +1093,22 @@ class ViewTest(AironeViewTest):
 
         resp = self.client.post("/user/api/v2/%d/token/" % other_user.id)
         self.assertEqual(resp.status_code, 403)
+
+    def test_post_change_auth_of_another_user_is_forbidden(self):
+        self.guest_login()
+        target = self._create_user("target")
+
+        # Switching another account to LDAP would hand it over to whoever knows an
+        # LDAP password bound to the same username.
+        resp = self.client.patch(
+            "/user/api/v2/%d/auth" % target.id,
+            json.dumps({"ldap_password": "CORRECT_PASSWORD"}),
+            "application/json",
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        target.refresh_from_db()
+        self.assertEqual(target.authenticate_type, User.AuthenticateType.AUTH_TYPE_LOCAL)
 
 
 class RecentActivityAPITest(ViewTest):

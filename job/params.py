@@ -40,8 +40,23 @@ class JobParamsRootModel(RootModel[RootValue], Generic[RootValue]):
     model_config = ConfigDict(strict=True, frozen=True, validate_default=True)
 
 
+class RoleChangeParams(JobParamsModel):
+    history_source: Literal["role", "permission"] = "role"
+    role_id: int
+    data: dict[str, Any] = Field(default_factory=dict)
+    history_id: int | None = None
+
+
+class JobHistoryExportParams(JobParamsModel):
+    filters: dict[str, str]
+
+
 class EmptyParams(JobParamsModel):
     pass
+
+
+class DeleteEntryV2Params(JobParamsModel):
+    is_bulk: bool = False
 
 
 class AttributeValue(JobParamsModel):
@@ -158,6 +173,7 @@ class SearchExportParams(JobParamsModel):
     entities: list[int]
     attrinfo: list[AttrHintParams]
     export_style: Literal["yaml", "csv"]
+    split_array_values: bool = True
     has_referral: bool = False
     referral_name: str | None = None
     include_referrals: list[int] = Field(default_factory=list)
@@ -166,6 +182,7 @@ class SearchExportParams(JobParamsModel):
     hint_entry: dict[str, Any] | None = None
     join_attrs: list[JoinAttrParams] = Field(default_factory=list)
     is_all_entities: bool = False
+    column_order: list[str] = Field(default_factory=list)
 
     @field_validator("entities", mode="before")
     @classmethod
@@ -432,6 +449,7 @@ class EditEntityV2Params(JobParamsModel):
     item_name_pattern: str | None = None
     item_name_type: str | None = None
     is_toplevel: bool | None = None
+    bulk_operations_readonly: bool | None = None
     attrs: list[EditEntityAttrV2Params] = Field(default_factory=list)
     webhooks: list[EditWebhookParams] = Field(default_factory=list)
     isolation_rules: list[IsolationRuleParams] = Field(default_factory=list)
@@ -478,12 +496,40 @@ class TriggerListParams(
     pass
 
 
+class BulkEditChange(JobParamsModel):
+    """One attribute value that a bulk edit job wrote, recorded for rollback."""
+
+    entry_id: int
+    attr_id: int
+    new_attrv_id: int
+    old_attrv_id: int | None = None
+
+
 class BulkEditParams(JobParamsModel):
     modelid: int
+    entry_ids: list[int] | None = None
     attrinfo: list[AttrHintParams] = Field(default_factory=list)
     hint_entry: dict[str, Any] | None = None
     referral_name: str | None = None
     value: AttributeValue
+    # Written by the bulk edit task after it runs. None means no record exists
+    # (for example, the job predates change recording).
+    changes: list[BulkEditChange] | None = None
+
+
+class BulkEditRollbackSkip(JobParamsModel):
+    entry_id: int
+    attr_id: int
+    reason: str
+
+
+class BulkEditRollbackParams(JobParamsModel):
+    job_id: int
+    # True: keep values that were changed after the bulk edit job. False: restore every value.
+    # Jobs stored before this key existed behave as True.
+    skip_updated: bool = True
+    # Written by the rollback task after it runs; lists what was not restored.
+    skipped: list[BulkEditRollbackSkip] | None = None
 
 
 class EntityImportItem(JobParamsModel):
@@ -522,6 +568,18 @@ def _build_core_registry(entries: list[tuple[int, ParamsContract]]) -> dict[int,
     return registry
 
 
+class ConfigurationExportParams(JobParamsModel):
+    kind: Literal["entity", "user", "group", "role"]
+    entity_id: int | None = None
+
+
+class GeneralImportParams(JobParamsModel):
+    # ``data`` is the already validated import document: a dict for models, a list
+    # of records for users and groups.
+    kind: Literal["entity", "user", "group"]
+    data: dict[str, Any] | list[dict[str, Any]]
+
+
 CORE_JOB_PARAMS: dict[int, ParamsContract] = _build_core_registry(
     [
         (1, LegacyCreateEntryParams),
@@ -552,13 +610,20 @@ CORE_JOB_PARAMS: dict[int, ParamsContract] = _build_core_registry(
         (26, EmptyParams),
         (27, CreateEntryV2Params),
         (28, EntryV2Params),
-        (29, EmptyParams),
+        (29, DeleteEntryV2Params),
         (30, RoleImportParams),
         (31, BulkEditParams),
         (32, ImportEntityPreviewParams),
         # Same payload shape as IMPORT_ENTRY_V2 (and the optional approved-preview
         # linkage, which an import job carries but a preview job never sets).
         (33, ImportEntryParams),
+        (34, ConfigurationExportParams),
+        (35, GeneralImportParams),
+        (36, RoleChangeParams),
+        (37, RoleChangeParams),
+        (38, RoleChangeParams),
+        (39, JobHistoryExportParams),
+        (40, BulkEditRollbackParams),
     ]
 )
 
@@ -569,7 +634,9 @@ def register_job_params(operation: int, contract: ParamsContract) -> None:
     """Register a parameter contract for a custom/plugin operation."""
 
     operation_id = int(operation)
-    if not isinstance(contract, type) or not issubclass(contract, BaseModel):
+    # Plugins call this without type checking, so validate the contract as an arbitrary object.
+    raw_contract: object = contract
+    if not isinstance(raw_contract, type) or not issubclass(raw_contract, BaseModel):
         raise TypeError("Job parameter contract must be a Pydantic model class")
     if operation_id in CORE_JOB_PARAMS:
         raise ValueError(f"Cannot replace core job parameter contract for operation {operation_id}")

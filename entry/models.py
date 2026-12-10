@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Any, Optional, Union, cast
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Prefetch, Q, QuerySet
 from elasticsearch import NotFoundError
 from simple_history.models import HistoricalRecords
@@ -121,6 +121,64 @@ class AttributeValue(models.Model):
 
     def get_status(self, val: int) -> int:
         return self.status & val
+
+    def to_input_value(self) -> Any:
+        """Convert this stored value into the input form accepted by add_value()."""
+        value: Any
+        match self.data_type:
+            case AttrType.STRING | AttrType.TEXT | AttrType.NUMBER:
+                value = self.value
+            case AttrType.BOOLEAN:
+                value = self.boolean
+            case AttrType.DATE:
+                value = self.date.isoformat() if self.date else None
+            case AttrType.DATETIME:
+                value = self.datetime.isoformat() if self.datetime else None
+            case AttrType.OBJECT:
+                value = self.referral.id if self.referral else None
+            case AttrType.GROUP:
+                value = self.group.id if self.group else None
+            case AttrType.ROLE:
+                value = self.role.id if self.role else None
+            case AttrType.NAMED_OBJECT:
+                value = {
+                    "name": self.value or "",
+                    "id": self.referral.id if self.referral else None,
+                }
+            case AttrType.NAMED_OBJECT_BOOLEAN:
+                value = {
+                    "name": self.value or "",
+                    "id": self.referral.id if self.referral else None,
+                    "boolean": self.boolean,
+                }
+            case AttrType.ARRAY_STRING | AttrType.ARRAY_NUMBER | AttrType.MULTI_SELECT:
+                value = [item.value for item in self.data_array.all()]
+            case AttrType.ARRAY_OBJECT:
+                value = [item.referral.id for item in self.data_array.all() if item.referral]
+            case AttrType.ARRAY_GROUP:
+                value = [item.group.id for item in self.data_array.all() if item.group]
+            case AttrType.ARRAY_ROLE:
+                value = [item.role.id for item in self.data_array.all() if item.role]
+            case AttrType.ARRAY_NAMED_OBJECT:
+                value = [
+                    {
+                        "name": item.value or "",
+                        "id": item.referral.id if item.referral else None,
+                    }
+                    for item in self.data_array.all()
+                ]
+            case AttrType.ARRAY_NAMED_OBJECT_BOOLEAN:
+                value = [
+                    {
+                        "name": item.value or "",
+                        "id": item.referral.id if item.referral else None,
+                        "boolean": item.boolean,
+                    }
+                    for item in self.data_array.all()
+                ]
+            case _:
+                value = self.value
+        return value
 
     def clone(self, user: User, **extra_params: Any) -> "AttributeValue":
         cloned_value = AttributeValue.objects.get(id=self.id)
@@ -437,11 +495,11 @@ class AttributeValue(models.Model):
                 obj = instance
             case str():
                 if val.isdigit():
-                    obj = model.objects.filter(id=val, is_active=True).first()  # type: ignore[misc, assignment]
+                    obj = model.objects.filter(id=val, is_active=True).first()
                 else:
-                    obj = model.objects.filter(name=val, is_active=True).first()  # type: ignore[misc, assignment]
+                    obj = model.objects.filter(name=val, is_active=True).first()
             case int():
-                obj = model.objects.filter(id=val, is_active=True).first()  # type: ignore[misc, assignment]
+                obj = model.objects.filter(id=val, is_active=True).first()
 
         # when value is invalid value (e.g. False, empty string) set 0
         # not to cause ValueError exception at other retrieval processing.
@@ -575,7 +633,7 @@ class AttributeValue(models.Model):
                             value
                             and not Group.objects.filter(
                                 id=value,
-                                is_active=True,  # type: ignore[misc]
+                                is_active=True,
                             ).exists()
                         ):
                             raise Exception("value(%s) is not group id" % value)
@@ -1317,9 +1375,9 @@ class Attribute(ACLBase):
                         case Group() if val.is_active:
                             group_ref = val
                         case int():
-                            group_ref = Group.objects.filter(id=val, is_active=True).first()  # type: ignore[misc, assignment]
+                            group_ref = Group.objects.filter(id=val, is_active=True).first()
                         case str() if val.isdigit():
-                            group_ref = Group.objects.filter(id=val, is_active=True).first()  # type: ignore[misc, assignment]
+                            group_ref = Group.objects.filter(id=val, is_active=True).first()
                         case _:
                             return None
                     if group_ref:
@@ -1797,7 +1855,11 @@ class Attribute(ACLBase):
             if updated_data and self.is_updated(updated_data):
                 self.add_value(user, updated_data, boolean=attrv.boolean)
 
-    def may_remove_referral(self) -> None:
+    def may_remove_referral(self, *, user: User | None = None) -> None:
+        # Actorless maintenance must not grant access to referenced entries.
+        if user is None:
+            return
+
         def _may_remove_referral(referral: ACLBase | None) -> None:
             if not referral:
                 # the case this refers no entry, do nothing
@@ -1806,6 +1868,9 @@ class Attribute(ACLBase):
             entry = Entry.objects.filter(id=referral.id, is_active=True).first()
             if not entry:
                 # the case referred entry is already deleted, do nothing
+                return
+
+            if not user.has_permission(entry, ACLType.Writable):
                 return
 
             exclude_entity_names = list(
@@ -1820,7 +1885,8 @@ class Attribute(ACLBase):
                 # the case other entries also refer target referral, do nothing
                 return
 
-            entry.delete()
+            entry._history_user = user
+            entry.delete(deleted_user=user)
 
         # delete referral object that isn't referred from any objects if it's necessary
         if self.schema.is_delete_in_chain and self.schema.type & AttrType.OBJECT:
@@ -1834,10 +1900,10 @@ class Attribute(ACLBase):
                     _may_remove_referral(attrv.referral)
 
     # NOTE: Type-Write
-    def delete(self) -> None:  # type: ignore[override]
-        super().delete()
+    def delete(self, *, user: User | None = None) -> None:  # type: ignore[override]
+        super().delete(deleted_user=user)
 
-        self.may_remove_referral()
+        self.may_remove_referral(user=user)
 
     # implementation for Attribute
     def check_duplication_entry_at_restoring(self, entry_chain: list["Entry"]) -> bool:
@@ -1879,7 +1945,7 @@ class Attribute(ACLBase):
         return False
 
     # NOTE: Type-Write
-    def restore(self) -> None:
+    def restore(self, *, user: User | None = None) -> None:
         super().restore()
 
         def _may_restore_referral(referral: ACLBase | None) -> None:
@@ -1892,7 +1958,11 @@ class Attribute(ACLBase):
                 # the case referred entry is already restored, do nothing
                 return
 
-            entry.restore()
+            if user is None or not user.has_permission(entry, ACLType.Writable):
+                return
+
+            entry._history_user = user
+            entry.restore(user=user)
 
         # restore referral object that isn't referred from any objects if it's necessary
         if self.schema.is_delete_in_chain and self.schema.type & AttrType.OBJECT:
@@ -1916,6 +1986,10 @@ class Entry(ACLBase):
     schema = models.ForeignKey(Entity, on_delete=models.DO_NOTHING)
 
     history = HistoricalRecords(excluded_fields=["status", "updated_time"])
+
+    # HistoricalRecords sets `_history_user` dynamically to pick up the acting user
+    # for each save; declare it here so callers can assign without a type: ignore.
+    _history_user: User | None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -1960,10 +2034,35 @@ class Entry(ACLBase):
 
         return self.name
 
-    def save_autoname(self, past_path: list[int] = []) -> None:
-        """This method saves auto-generated name according to the Entity settings"""
+    def save_autoname(
+        self, past_path: list[int] | None = None, *, name_changed: bool = False
+    ) -> None:
+        """Save generated names and reindex entries affected by automatic renames.
+
+        Set name_changed when the caller has already changed and saved the name.
+        """
+        renamed_ids: set[int] = set()
+        self._save_autoname(past_path or [], name_changed, renamed_ids)
+        if not renamed_ids:
+            return
+
+        def reindex_renamed_entries() -> None:
+            referrers = Entry.get_referred_entries(list(renamed_ids))
+            entries = Entry.objects.filter(
+                Q(pk__in=renamed_ids) | Q(pk__in=referrers.values("pk")), is_active=True
+            )
+            es = ESS()
+            for entry in entries.iterator():
+                entry.register_es(es)
+
+        transaction.on_commit(reindex_renamed_entries)
+
+    def _save_autoname(
+        self, past_path: list[int], name_changed: bool, renamed_ids: set[int]
+    ) -> None:
         autoname = self.autoname
         if self.name != autoname:
+            name_changed = True
             # check duplication
             duplicated_item = Entry.objects.filter(
                 schema=self.schema, name=autoname, is_active=True
@@ -1974,6 +2073,11 @@ class Entry(ACLBase):
                 self.name = autoname
 
             self.save(update_fields=["name"])
+            renamed_ids.add(self.id)
+
+        # A caller may have already saved a manually changed name.
+        if not name_changed:
+            return
 
         # This may also change name of referred items
         # when its Model is configured to set item names from Attribute values by itemNameType=ATTR.
@@ -1982,7 +2086,7 @@ class Entry(ACLBase):
                 continue
 
             if referred_item.schema.item_name_type == ItemNameType.ATTR:
-                referred_item.save_autoname(past_path + [self.id])
+                referred_item._save_autoname(past_path + [self.id], False, renamed_ids)
 
     def add_alias(self, name: str) -> "AliasEntry":
         # validate name that is not duplicated with other Item names and Aliases in this model
@@ -2016,7 +2120,7 @@ class Entry(ACLBase):
             },
         )
         if attr.is_active is False:
-            attr.restore()
+            attr.restore(user=request_user)
         return attr
 
     def get_prev_refers_objects(self) -> QuerySet["Entry"]:
@@ -2337,6 +2441,7 @@ class Entry(ACLBase):
         return super().save(*args, **kwargs)
 
     def delete(self, *args: Any, **kwargs: Any) -> None:  # type: ignore[override]
+        """Soft-delete this entry; cascade only with an authorized deleted_user."""
         super().delete(*args, **kwargs)
 
         # update Elasticsearch index info which refered this entry not to refer this link
@@ -2347,18 +2452,22 @@ class Entry(ACLBase):
         # also delete each attributes
         for attr in self.attrs.filter(is_active=True):
             # delete Attribute object
-            attr.delete()
+            attr.delete(user=kwargs.get("deleted_user"))
 
         if settings.ES_CONFIG:
             self.unregister_es()
 
     # implementation for Entry
-    def check_duplication_entry_at_restoring(self, entry_chain: list["Entry"] = []) -> bool:
+    def check_duplication_entry_at_restoring(
+        self, entry_chain: list["Entry"] | None = None
+    ) -> bool:
         """This method returns true when this Entry has referral that is
            same name with other entry at restoring Entry.
         - case True: there is an Entry(at least) that is same name with same Entity.
         - case False: there is no Entry that is same name with same Entity.
         """
+        if entry_chain is None:
+            entry_chain = []
         for attr in self.attrs.filter(is_active=False):
             if attr.check_duplication_entry_at_restoring(entry_chain):
                 return True
@@ -2366,13 +2475,16 @@ class Entry(ACLBase):
         # It means it's safe to restore this Entry.
         return False
 
-    def restore(self) -> None:
+    def restore(self, *, user: User | None = None) -> None:
+        """Restore this entry; cascade only to entries writable by the given user."""
+        if user is not None:
+            self._history_user = user
         super().restore()
 
         # also restore each attributes
         for attr in self.attrs.filter(is_active=False):
             # restore Attribute object
-            attr.restore()
+            attr.restore(user=user)
 
         # update Elasticsearch index info which refered this entry to refer this link
         es_object = ESS()
@@ -2405,7 +2517,7 @@ class Entry(ACLBase):
         cloned_entry = Entry(**params)
 
         # for history record
-        cloned_entry._history_user = user  # type: ignore[attr-defined]
+        cloned_entry._history_user = user
 
         cloned_entry.save()
 

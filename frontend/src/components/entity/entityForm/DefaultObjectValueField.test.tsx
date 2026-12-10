@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -10,6 +11,7 @@ import { useState } from "react";
 import { DefaultObjectValueField } from "./DefaultObjectValueField";
 
 import { TestWrapper } from "TestWrapper";
+import i18n from "i18n/config";
 import { aironeApiClient } from "repository/AironeApiClient";
 
 const Harness = ({ multiple = false }: { multiple?: boolean }) => {
@@ -39,8 +41,26 @@ describe("DefaultObjectValueField", () => {
       next: null,
       previous: null,
       results: [
-        { id: 101, name: "Primary server" },
-        { id: 102, name: "Secondary server" },
+        {
+          id: 101,
+          name: "Primary server",
+          schema: { id: 10, name: "Server", permission: 8 },
+          isActive: true,
+          deletedUser: null,
+          updatedTime: new Date("2024-01-01T00:00:00Z"),
+          aliases: [],
+          permission: 8,
+        },
+        {
+          id: 102,
+          name: "Secondary server",
+          schema: { id: 10, name: "Server", permission: 8 },
+          isActive: true,
+          deletedUser: null,
+          updatedTime: new Date("2024-01-01T00:00:00Z"),
+          aliases: [],
+          permission: 8,
+        },
       ],
     });
   });
@@ -69,5 +89,15 @@ describe("DefaultObjectValueField", () => {
     await waitFor(() =>
       expect(screen.getByTestId("value")).toHaveTextContent("[102,101]"),
     );
+  });
+
+  test("renders in English", async () => {
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+
+    render(<Harness />, { wrapper: TestWrapper });
+
+    expect(screen.getByPlaceholderText("Default entry")).toBeInTheDocument();
   });
 });

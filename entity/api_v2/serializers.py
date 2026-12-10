@@ -5,6 +5,7 @@ import json
 import math
 import re
 from datetime import datetime
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, List, Optional, Self, TypedDict, cast
 
 if TYPE_CHECKING:
@@ -22,9 +23,15 @@ from requests.exceptions import ConnectionError
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from acl.models import ACLBase
 from airone.lib import custom_view, drf
 from airone.lib.acl import ACLType, get_permission_level
-from airone.lib.drf import DuplicatedObjectExistsError, ObjectNotExistsError, RequiredParameterError
+from airone.lib.drf import (
+    DuplicatedObjectExistsError,
+    ObjectNotExistsError,
+    RequiredParameterError,
+    get_bound_parent,
+)
 from airone.lib.log import Logger
 from airone.lib.types import AttrType, AttrTypeValue
 from entity.admin import EntityAttrResource, EntityResource
@@ -232,8 +239,10 @@ class WebhookCreateUpdateSerializer(serializers.ModelSerializer[Webhook]):
     def validate_id(self, id: Optional[int]) -> Optional[int]:
         # Used as a nested serializer under a list -> parent serializer;
         # both parents must be present with an Entity instance bound.
-        assert self.parent is not None and self.parent.parent is not None
-        entity = self.parent.parent.instance
+        parent = get_bound_parent(self)
+        grandparent = get_bound_parent(parent) if parent is not None else None
+        assert grandparent is not None
+        entity = grandparent.instance
         assert isinstance(entity, Entity)
         if id is not None and not entity.webhooks.filter(id=id).exists():
             raise ObjectNotExistsError("Invalid id(%s) object does not exist" % id)
@@ -456,12 +465,9 @@ class EntityAttrUpdateSerializer(serializers.ModelSerializer[EntityAttr]):
 
     def validate_id(self, id: int) -> int:
         # Handle case when serializer is used directly (e.g., in tests)
-        if (
-            self.parent is None
-            or not hasattr(self.parent, "parent")
-            or self.parent.parent is None
-            or not hasattr(self.parent.parent, "instance")
-        ):
+        parent = get_bound_parent(self)
+        grandparent = get_bound_parent(parent) if parent is not None else None
+        if grandparent is None or not hasattr(grandparent, "instance"):
             # When used directly, try to get the entity from the EntityAttr
             entity_attr: EntityAttr | None = EntityAttr.objects.filter(
                 id=id, is_active=True
@@ -471,8 +477,7 @@ class EntityAttrUpdateSerializer(serializers.ModelSerializer[EntityAttr]):
             return id
 
         # Normal case when used as nested serializer
-        assert self.parent is not None and self.parent.parent is not None
-        entity = self.parent.parent.instance
+        entity = grandparent.instance
         assert isinstance(entity, Entity)
         nested_entity_attr: Optional[EntityAttr] = entity.attrs.filter(
             id=id, is_active=True
@@ -745,6 +750,24 @@ class IsolationParentCreateUpdateSerializer(serializers.Serializer[dict[str, Any
     conditions = IsolationConditionCreateUpdateSerializer(many=True, default=[])
     action = IsolationActionCreateUpdateSerializer(default={})
 
+    def validate_id(self, id: int | None) -> int | None:
+        if id is None:
+            return id
+
+        # Isolation rule ids have to belong to the entity that is being edited.
+        # Resolving them globally let a user rewrite another entity's isolation
+        # policy by supplying its rule id (IDOR). This mirrors the rule that
+        # WebhookCreateUpdateSerializer.validate_id already applies. `instance`
+        # is None when this serializer is used to create a new entity, where an
+        # explicit rule id makes no sense and is therefore rejected.
+        parent = get_bound_parent(self)
+        grandparent = get_bound_parent(parent) if parent is not None else None
+        entity = grandparent.instance if grandparent is not None else None
+        if not isinstance(entity, Entity) or not entity.isolation_rules.filter(id=id).exists():
+            raise ObjectNotExistsError("Invalid id(%s) object does not exist" % id)
+
+        return id
+
 
 class EntityCreateData(TypedDict, total=False):
     name: str
@@ -767,6 +790,7 @@ class EntityUpdateData(TypedDict, total=False):
     item_name_pattern: str
     item_name_type: str
     is_toplevel: bool
+    bulk_operations_readonly: bool
     # nested lists carry deserialized dicts, not Serializer instances
     attrs: list[dict[str, Any]]
     webhooks: list[dict[str, Any]]
@@ -868,6 +892,44 @@ class EntitySerializer(serializers.ModelSerializer[Entity]):
 
         return default_value
 
+    @transaction.atomic
+    def _save_attribute(
+        self,
+        user: User,
+        entity: Entity,
+        attr_data: dict[str, Any],
+        referrals: list[Any] | None,
+    ) -> tuple[EntityAttr, bool, bool]:
+        """Save only real changes and record the complete attribute state once."""
+        attr_id = attr_data.get("id")
+        values = {key: value for key, value in attr_data.items() if key != "id"}
+        is_created = attr_id is None
+        if attr_id is None:
+            attr = EntityAttr.objects.create(parent_entity=entity, created_user=user, **values)
+            fields_changed = False
+        else:
+            attr = EntityAttr.objects.select_for_update().get(id=attr_id, parent_entity=entity)
+            fields_changed = any(getattr(attr, key) != value for key, value in values.items())
+            for key, value in values.items():
+                setattr(attr, key, value)
+
+        referrals_changed = False
+        if attr.type & AttrType.OBJECT and referrals is not None:
+            referral_ids = {getattr(ref, "pk", ref) for ref in referrals}
+            referrals_changed = set(attr.referral.values_list("id", flat=True)) != referral_ids
+            if referrals_changed:
+                # M2M remove/add signals would otherwise record intermediate states.
+                attr.skip_history_when_saving = True
+                try:
+                    attr.referral.set(referral_ids)
+                finally:
+                    del attr.skip_history_when_saving
+
+        changed = fields_changed or referrals_changed
+        if changed:
+            attr.save()
+        return attr, is_created, changed
+
     def _update_or_create(
         self,
         user: User,
@@ -916,7 +978,7 @@ class EntitySerializer(serializers.ModelSerializer[Entity]):
                     pass
 
             # This is necessary not to pass invalid parameter to DRF DB-register
-            attr_referrals = attr_data.pop("referral", [])
+            attr_referrals = attr_data.pop("referral", None)
 
             # delete EntityAttr if necessary
             attr_id = attr_data.get("id", None)
@@ -931,7 +993,9 @@ class EntitySerializer(serializers.ModelSerializer[Entity]):
 
             # Capture previous choices to detect SELECT label changes that require
             # ES reindex of existing entries (labels are physically materialised in ES).
-            prev_choices: list[dict[str, Any]] | None = None
+            # `choices` is a JSONField; its stored shape isn't statically
+            # guaranteed to be list[dict], hence the isinstance filter below.
+            prev_choices: list[Any] | None = None
             if attr_id and "choices" in attr_data:
                 prev_choices = EntityAttr.objects.get(id=attr_id).choices
 
@@ -947,8 +1011,8 @@ class EntitySerializer(serializers.ModelSerializer[Entity]):
                 attr_data["choices"] = EntityAttr.normalize_choices(attr_data["choices"])
 
             # create, update EntityAttr instance with user specified params
-            (entity_attr, is_created_attr) = EntityAttr.objects.update_or_create(
-                id=attr_id, defaults={**attr_data, "parent_entity": entity, "created_user": user}
+            entity_attr, is_created_attr, is_changed_attr = self._save_attribute(
+                user, entity, attr_data, attr_referrals
             )
 
             # If SELECT label(s) changed for the same value(s), mark for batched reindex.
@@ -970,16 +1034,10 @@ class EntitySerializer(serializers.ModelSerializer[Entity]):
                 if any(v in old_map and new_map.get(v) != old_map.get(v) for v in new_map):
                     needs_reindex_for_label = True
 
-            # set referrals if necessary
-            if entity_attr.type & AttrType.OBJECT:
-                entity_attr.referral_clear()
-                for x in attr_referrals:
-                    entity_attr.referral.add(x)
-
-            # register history to create, update EntityAttr
+            # Register a detail only when this attribute was created or changed.
             if is_created_attr:
                 history.add_attr(entity_attr)
-            else:
+            elif is_changed_attr:
                 history.mod_attr(entity_attr)
 
         # Fire a single reindex job per entity if any SELECT label changed.
@@ -1044,11 +1102,17 @@ class EntitySerializer(serializers.ModelSerializer[Entity]):
                     IsolationParent.objects.filter(id=rule_id, entity=entity).delete()
                 continue
 
-            parent, _ = (
-                IsolationParent.objects.get_or_create(id=rule_id, defaults={"entity": entity})
-                if rule_id
-                else (IsolationParent.objects.create(entity=entity), True)
-            )
+            if rule_id:
+                # validate_id() already rejected ids of other entities. Resolve
+                # through the entity as well so that a race cannot attach a
+                # foreign rule, and so that a missing rule is a 400 rather than
+                # the IntegrityError a bare get_or_create(id=..., entity=...)
+                # would raise.
+                parent = IsolationParent.objects.filter(id=rule_id, entity=entity).first()
+                if parent is None:
+                    raise ObjectNotExistsError("Invalid id(%s) object does not exist" % rule_id)
+            else:
+                parent = IsolationParent.objects.create(entity=entity)
             parent.clear()
             parent.save_conditions(rule_data.get("conditions", []))
 
@@ -1169,6 +1233,7 @@ class EntityCreateSerializer(EntitySerializer):
 
 class EntityUpdateSerializer(EntitySerializer):
     is_toplevel = serializers.BooleanField(write_only=True, required=False)
+    bulk_operations_readonly = serializers.BooleanField(write_only=True, required=False)
     attrs = serializers.ListField(
         child=EntityAttrUpdateSerializer(), write_only=True, required=False, default=[]
     )
@@ -1189,6 +1254,7 @@ class EntityUpdateSerializer(EntitySerializer):
             "item_name_pattern",
             "item_name_type",
             "is_toplevel",
+            "bulk_operations_readonly",
             "attrs",
             "webhooks",
             "isolation_rules",
@@ -1277,7 +1343,14 @@ class EntityUpdateSerializer(EntitySerializer):
         ):
             entity.item_name_type = validated_data["item_name_type"]
             updated_fields.append("item_name_type")
+        if (
+            "bulk_operations_readonly" in validated_data
+            and entity.bulk_operations_readonly != validated_data["bulk_operations_readonly"]
+        ):
+            entity.bulk_operations_readonly = validated_data["bulk_operations_readonly"]
+            updated_fields.append("bulk_operations_readonly")
         if len(updated_fields) > 0:
+            entity._history_user = user
             entity.save(update_fields=updated_fields)
         else:
             entity.save_without_historical_record()
@@ -1349,6 +1422,7 @@ class EntityDetailAttributeSerializer(serializers.Serializer[dict[str, Any]]):
 
 
 class EntityDetailSerializer(EntityListSerializer):
+    bulk_operations_readonly = serializers.BooleanField(read_only=True)
     attrs = serializers.SerializerMethodField(method_name="get_attrs")
     webhooks = WebhookSerializer(many=True)
     isolation_rules = IsolationParentSerializer(many=True, read_only=True)
@@ -1365,6 +1439,7 @@ class EntityDetailSerializer(EntityListSerializer):
             "item_name_type",
             "status",
             "is_toplevel",
+            "bulk_operations_readonly",
             "attrs",
             "webhooks",
             "isolation_rules",
@@ -1502,6 +1577,16 @@ class EntityHistorySerializer(serializers.ModelSerializer[History]):
         if not historical:
             return []
 
+        # A save without model changes reuses the last historical snapshot.
+        # Do not attribute that older snapshot's delta to a later parent event.
+        previous_time = self.context.get("previous_entity_history_times", {}).get(history_time)
+        if (
+            operation == History.MOD_ENTITY
+            and previous_time is not None
+            and historical.history_date <= previous_time
+        ):
+            return []
+
         # For create operation (ADD_ENTITY)
         if operation == History.ADD_ENTITY:
             return [
@@ -1554,7 +1639,7 @@ class EntityHistorySerializer(serializers.ModelSerializer[History]):
 
         # For create operation (ADD_ATTR)
         if operation == History.ADD_ATTR:
-            return [
+            changes = [
                 {
                     "action": "create",
                     "target": field,
@@ -1565,22 +1650,56 @@ class EntityHistorySerializer(serializers.ModelSerializer[History]):
                 if getattr(historical, field, None) is not None
             ]
 
+            referrals = list(historical.referral.values("aclbase"))
+            if referrals:
+                _, names = self._get_referral_names([], referrals)
+                changes.append(
+                    {"action": "create", "target": "referral", "before": None, "after": names}
+                )
+            return changes
+
         # For update/delete operations, find the previous record
         prev_record = self._find_prev_record(historicals, historical)
         if prev_record:
             delta = historical.diff_against(prev_record, excluded_fields=["status", "updated_time"])
             action = "delete" if operation == History.DEL_ATTR else "update"
-            return [
-                {
-                    "action": action,
-                    "target": change.field,
-                    "before": change.old,
-                    "after": change.new,
-                }
-                for change in delta.changes
-            ]
+            changes = []
+            for change in delta.changes:
+                before, after = change.old, change.new
+                if change.field == "referral":
+                    before, after = self._get_referral_names(before, after)
+                changes.append(
+                    {"action": action, "target": change.field, "before": before, "after": after}
+                )
+            return changes
 
         return []
+
+    @cached_property
+    def _referral_names(self) -> dict[int, str]:
+        return {}
+
+    def _get_referral_names(
+        self, before: list[dict[str, Any]], after: list[dict[str, Any]]
+    ) -> tuple[list[str], list[str]]:
+        """Resolve historical M2M rows without exposing their internal relation IDs."""
+        names = self._referral_names
+        referral_ids = {row["aclbase"] for row in before + after}
+        missing_ids = referral_ids - names.keys()
+        if missing_ids:
+            objects = ACLBase.objects.in_bulk(missing_ids)
+            names.update(
+                {
+                    pk: re.sub(r"_deleted_[0-9_]*$", "", objects[pk].name)
+                    if pk in objects
+                    else f"Deleted object (ID: {pk})"
+                    for pk in missing_ids
+                }
+            )
+        return (
+            [names[row["aclbase"]] for row in before],
+            [names[row["aclbase"]] for row in after],
+        )
 
     def _find_closest_historical(self, historicals: list[Any], target_time: datetime) -> Any | None:
         """Find the historical record closest to the target time."""
@@ -1756,3 +1875,33 @@ class EntityAttrIDandNameSerializer(serializers.Serializer[dict[str, Any]]):
 
 class EntityAttrNameSerializer(serializers.ListSerializer[dict[str, Any]]):
     child = EntityAttrIDandNameSerializer()
+
+
+class EntityDiffQuerySerializer(serializers.Serializer[Any]):
+    model = serializers.CharField(help_text="Name of the Entity (model) to compare")
+    attr = serializers.ListField(
+        child=serializers.CharField(),
+        allow_empty=False,
+        help_text="Name of the attribute to compare. Specify multiple times to compare several",
+    )
+    t0 = serializers.DateTimeField(help_text="Earlier point in time")
+    t1 = serializers.DateTimeField(help_text="Later point in time")
+
+
+class EntityDiffAttributeSerializer(serializers.Serializer[Any]):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    type = serializers.IntegerField()
+    value_t0 = serializers.JSONField(allow_null=True)
+    value_t1 = serializers.JSONField(allow_null=True)
+
+
+class EntityDiffItemSerializer(serializers.Serializer[Any]):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    attrs = EntityDiffAttributeSerializer(many=True)
+
+
+class EntityDiffSerializer(serializers.Serializer[Any]):
+    count = serializers.IntegerField()
+    items = EntityDiffItemSerializer(many=True)

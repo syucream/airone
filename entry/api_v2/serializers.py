@@ -1,6 +1,7 @@
 import re
+from collections.abc import Mapping
 from datetime import date, datetime
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from django.db.models import Prefetch, QuerySet
 from drf_spectacular.types import OpenApiTypes
@@ -12,7 +13,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from acl.models import ACLBase
 from airone.lib import custom_view, drf
-from airone.lib.acl import ACLType, get_permission_level
+from airone.lib.acl import ACLReader, ACLType, get_permission_level
 from airone.lib.drf import (
     DuplicatedObjectExistsError,
     IncorrectTypeError,
@@ -177,7 +178,7 @@ AdvancedSearchJoinAttrInfoList = RootModel[list[AdvancedSearchJoinAttrInfo]]
 
 
 @extend_schema_field(OpenApiTypes.NUMBER)
-class IntOrFloatField(serializers.Field):
+class IntOrFloatField(serializers.Field[Any, Any, Any, Any]):
     """Number serializer field that preserves int vs float on output.
 
     DRF's FloatField casts every value to float on representation, which would
@@ -217,19 +218,19 @@ class IntOrFloatField(serializers.Field):
         raise AssertionError("unreachable")
 
 
-class EntityAttributeTypeSerializer(serializers.Serializer):
+class EntityAttributeTypeSerializer(serializers.Serializer[Any]):
     id = serializers.IntegerField()
     name = serializers.CharField()
 
 
-class EntryAttributeValueObjectSerializer(serializers.Serializer):
+class EntryAttributeValueObjectSerializer(serializers.Serializer[Any]):
     id = serializers.IntegerField()
     name = serializers.CharField()
     schema = EntityAttributeTypeSerializer()
     display_label = serializers.CharField(allow_null=True, required=False)
 
 
-class EntryAttributeValueNamedObjectSerializer(serializers.Serializer):
+class EntryAttributeValueNamedObjectSerializer(serializers.Serializer[Any]):
     name = serializers.CharField()
     object = EntryAttributeValueObjectSerializer(allow_null=True)
 
@@ -240,22 +241,22 @@ class EntryAttributeValueNamedObjectBooleanSerializer(EntryAttributeValueNamedOb
     boolean = serializers.BooleanField()
 
 
-class EntryAttributeValueGroupSerializer(serializers.Serializer):
+class EntryAttributeValueGroupSerializer(serializers.Serializer[Any]):
     id = serializers.IntegerField()
     name = serializers.CharField()
 
 
-class EntryAttributeValueRoleSerializer(serializers.Serializer):
+class EntryAttributeValueRoleSerializer(serializers.Serializer[Any]):
     id = serializers.IntegerField()
     name = serializers.CharField()
 
 
-class EntryAttributeValueSelectSerializer(serializers.Serializer):
+class EntryAttributeValueSelectSerializer(serializers.Serializer[Any]):
     value = serializers.CharField()
-    label = serializers.CharField()
+    label = serializers.CharField()  # type: ignore[assignment]  # field name shadows Field.label
 
 
-class EntryAttributeValueSerializer(serializers.Serializer):
+class EntryAttributeValueSerializer(serializers.Serializer[Any]):
     as_object = EntryAttributeValueObjectSerializer(allow_null=True, required=False)
     as_string = serializers.CharField(required=False)
     as_named_object = EntryAttributeValueNamedObjectSerializer(required=False)
@@ -286,7 +287,7 @@ class EntryAttributeValueSerializer(serializers.Serializer):
     )
 
 
-class EntryAttributeTypeSerializer(serializers.Serializer):
+class EntryAttributeTypeSerializer(serializers.Serializer[Any]):
     @extend_schema_field(
         {
             "type": "integer",
@@ -305,7 +306,7 @@ class EntryAttributeTypeSerializer(serializers.Serializer):
     schema = EntityAttributeTypeSerializer()
 
 
-class EntryAliasSerializer(serializers.ModelSerializer):
+class EntryAliasSerializer(serializers.ModelSerializer[AliasEntry]):
     class Meta:
         model = AliasEntry
         fields = [
@@ -315,7 +316,20 @@ class EntryAliasSerializer(serializers.ModelSerializer):
         ]
 
     def validate(self, params: dict[str, Any]) -> dict[str, Any]:
-        if not params["entry"].schema.is_available(params["name"]):
+        # An alias reserves a name inside an Entity, so it may only be managed by
+        # users who are allowed to write the Entry it belongs to.
+        user: User | None = getattr(self.context.get("request"), "user", None)
+        if user is None or not user.is_authenticated:
+            raise PermissionDenied("Authentication is required")
+
+        entry = params["entry"]
+        if user.is_readonly or not user.has_permission(entry, ACLType.Writable):
+            raise PermissionDenied("You don't have permission to change the alias of this entry")
+
+        if not entry.is_active:
+            raise ObjectNotExistsError("Specified entry is inactive")
+
+        if not entry.schema.is_available(params["name"]):
             raise DuplicatedObjectExistsError("A duplicated named Alias exists in this model")
 
         return params
@@ -336,15 +350,26 @@ _DISPLAY_LABEL_ALLOWED_TYPES: frozenset[int] = frozenset(
 )
 
 
-def _resolve_display_label(display_attr_name: str, referred_entry: Entry | None) -> str | None:
+def _display_label_reader(context: Mapping[str, Any]) -> ACLReader | None:
+    request = context.get("request")
+    if request is None:
+        return None
+    if not hasattr(request, "_display_label_reader"):
+        request._display_label_reader = ACLReader(request.user)
+    return cast(ACLReader, request._display_label_reader)
+
+
+def _resolve_display_label(
+    display_attr_name: str, referred_entry: Entry | None, reader: ACLReader | None
+) -> str | None:
     """Resolve the value of `display_attr_name` on `referred_entry` as a label string.
 
     Returns None when: display_attr_name is empty, the referred entry has no such
-    active attribute, no latest value exists, or the source attr type is not
-    supported for label rendering. Recursion is bounded to a single hop
+    active readable attribute, no latest value exists, or the source attr type
+    is not supported for label rendering. Recursion is bounded to a single hop
     (OBJECT display_attr yields the referred entry's own name, never a chain).
     """
-    if not display_attr_name or referred_entry is None:
+    if not display_attr_name or referred_entry is None or reader is None:
         return None
 
     # Prefer prefetched list to avoid N+1; fall back to direct query for
@@ -356,17 +381,21 @@ def _resolve_display_label(display_attr_name: str, referred_entry: Entry | None)
         matched = list(
             referred_entry.attrs.filter(
                 is_active=True, schema__name=display_attr_name
-            ).select_related("schema")
+            ).select_related("schema__parent_entity", "parent_entry__schema")
         )
     if not matched:
         return None
     target_attr = matched[0]
+    if not target_attr.schema.is_active or not reader.has_permission(target_attr, ACLType.Readable):
+        return None
 
     prefetched_vals = getattr(target_attr, "_display_attrv_list", None)
     if prefetched_vals is not None:
         latest_values = prefetched_vals
     else:
-        latest_values = list(target_attr.values.filter(is_latest=True).select_related("referral"))
+        latest_values = list(
+            target_attr.values.filter(is_latest=True).select_related("referral__entry__schema")
+        )
     if not latest_values:
         return None
     val = latest_values[0]
@@ -387,13 +416,19 @@ def _resolve_display_label(display_attr_name: str, referred_entry: Entry | None)
     if attr_type_int == AttrType.DATETIME:
         return val.datetime.isoformat() if val.datetime else None
     if attr_type_int == AttrType.OBJECT:
-        if val.referral and val.referral.is_active:
-            return val.referral.name
+        if (
+            val.referral
+            and val.referral.is_active
+            and reader.has_permission(val.referral.entry, ACLType.Readable)
+        ):
+            return str(val.referral.entry.name)
         return None
     return None
 
 
-def _build_object_payload(referral: ACLBase, display_attr_name: str) -> EntryAttributeValueObject:
+def _build_object_payload(
+    referral: ACLBase, display_attr_name: str, reader: ACLReader | None
+) -> EntryAttributeValueObject:
     """Build the object payload dict for an object-like attribute value.
 
     Adds an optional `display_label` key only when `display_attr_name` resolves
@@ -406,13 +441,13 @@ def _build_object_payload(referral: ACLBase, display_attr_name: str) -> EntryAtt
         "name": referral.name,
         "schema": {"id": entry.schema.id, "name": entry.schema.name},
     }
-    label = _resolve_display_label(display_attr_name, entry)
+    label = _resolve_display_label(display_attr_name, entry, reader)
     if label is not None:
         payload["display_label"] = label
     return payload
 
 
-def _make_display_attr_prefetch(display_attr_names: set[str]) -> Prefetch:
+def _make_display_attr_prefetch(display_attr_names: set[str]) -> "Prefetch[Any]":
     """Build a Prefetch that walks ``Entry.attrs`` -> latest values for the
     nominated display_attr names. Prefetch instances are stateful; callers that
     need to attach the same chain at multiple depths (e.g. once for parent
@@ -420,19 +455,21 @@ def _make_display_attr_prefetch(display_attr_names: set[str]) -> Prefetch:
     """
     display_attrv_prefetch = Prefetch(
         "values",
-        queryset=AttributeValue.objects.filter(is_latest=True).select_related("referral"),
+        queryset=AttributeValue.objects.filter(is_latest=True).select_related(
+            "referral__entry__schema"
+        ),
         to_attr="_display_attrv_list",
     )
     return Prefetch(
         "referral__entry__attrs",
         queryset=Attribute.objects.filter(is_active=True, schema__name__in=display_attr_names)
-        .select_related("schema")
+        .select_related("schema__parent_entity", "parent_entry__schema")
         .prefetch_related(display_attrv_prefetch),
         to_attr="_display_attr_list",
     )
 
 
-class EntryBaseSerializer(serializers.ModelSerializer):
+class EntryBaseSerializer(serializers.ModelSerializer[Entry]):
     # This attribute toggle privileged mode that allow user to CRUD Entry without
     # considering permission. This must not change from program, but declare in a
     # serializer.
@@ -470,6 +507,7 @@ class EntryBaseSerializer(serializers.ModelSerializer):
         return ACLType.Nothing.value
 
     def validate_name(self, name: str) -> str:
+        schema: Entity | None = None
         if self.instance:
             # case for creation
             schema = self.instance.schema
@@ -533,6 +571,15 @@ class EntryBaseSerializer(serializers.ModelSerializer):
             if user is None:
                 raise RequiredParameterError("user is required")
 
+            # Creating an Entry mutates the Entity, so it requires write permission
+            # on the schema. This serializer is shared by the v2 API, plugin
+            # overrides and async jobs, so the check belongs here rather than in a
+            # single view.
+            if user.is_readonly or not user.has_permission(schema, ACLType.Writable):
+                raise PermissionDenied(
+                    "You don't have permission to create an entry of this entity"
+                )
+
             for mandatory_attr in schema.attrs.filter(is_mandatory=True, is_active=True):
                 if not user.has_permission(mandatory_attr, ACLType.Writable):
                     raise PermissionDenied(
@@ -583,6 +630,24 @@ class EntrySearchSerializer(EntryBaseSerializer):
         ]
 
 
+class EntryNetworkSearchMatchSerializer(serializers.Serializer[Any]):
+    name = serializers.CharField(read_only=True)
+    value = serializers.CharField(read_only=True, allow_blank=True)
+
+
+class EntryNetworkSearchSerializer(EntrySearchSerializer):
+    matches = EntryNetworkSearchMatchSerializer(many=True, read_only=True)
+
+    class Meta(EntrySearchSerializer.Meta):
+        fields = [*EntrySearchSerializer.Meta.fields, "matches"]
+
+
+class EntryNetworkSearchResponseSerializer(serializers.Serializer[Any]):
+    results = EntryNetworkSearchSerializer(many=True, read_only=True)
+    has_more = serializers.BooleanField(read_only=True)
+    total_hits = serializers.IntegerField(read_only=True)
+
+
 # Pydantic models for request validation
 class AttributeData(BaseModel):
     """Pydantic model for attribute data validation."""
@@ -599,7 +664,7 @@ class AttributeData(BaseModel):
 
 
 @extend_schema_field(OpenApiTypes.ANY)
-class AttributeValueField(serializers.Field):
+class AttributeValueField(serializers.Field[Any, Any, Any, Any]):
     """A flexible field that accepts any value type for attribute values."""
 
     def to_internal_value(self, data: Any) -> Any:
@@ -609,7 +674,7 @@ class AttributeValueField(serializers.Field):
         return value
 
 
-class AttributeDataSerializer(serializers.Serializer):
+class AttributeDataSerializer(serializers.Serializer[Any]):
     id = serializers.IntegerField()
     value = AttributeValueField(allow_null=True)
 
@@ -623,7 +688,7 @@ class EntryCreateData(TypedDict, total=False):
 
 @extend_schema_serializer(exclude_fields=["schema"])
 class EntryCreateSerializer(EntryBaseSerializer):
-    schema = serializers.PrimaryKeyRelatedField(
+    schema = serializers.PrimaryKeyRelatedField(  # type: ignore[assignment]
         queryset=Entity.objects.all(), write_only=True, required=True
     )
     attrs = serializers.ListField(child=AttributeDataSerializer(), write_only=True, required=False)
@@ -740,7 +805,7 @@ class PrivilegedEntryCreateSerializer(EntryCreateSerializer):
 
 class EntryUpdateData(TypedDict, total=False):
     name: str
-    attrs: list[AttributeDataSerializer]
+    attrs: list[dict[str, Any]]
     delay_trigger: bool
     call_stacks: list[int]
 
@@ -762,6 +827,7 @@ class EntryUpdateSerializer(EntryBaseSerializer):
         }
 
     def validate(self, params: dict[str, Any]) -> dict[str, Any]:
+        assert isinstance(self.instance, Entry)
         self._validate(
             self.instance.schema, params.get("name", self.instance.name), params.get("attrs", [])
         )
@@ -806,8 +872,8 @@ class EntryUpdateSerializer(EntryBaseSerializer):
             job_register_referrals = Job.new_register_referrals(user, entry)
 
         for entity_attr in entry.schema.attrs.filter(is_active=True):
-            attr: Attribute = entry.attrs.filter(schema=entity_attr, is_active=True).first()
-            if not attr:
+            attr: Attribute | None = entry.attrs.filter(schema=entity_attr, is_active=True).first()
+            if attr is None:
                 attr = entry.add_attribute_from_base(entity_attr, user)
 
             # skip for unpermitted attributes
@@ -826,8 +892,8 @@ class EntryUpdateSerializer(EntryBaseSerializer):
             attr.add_value(user, attr_data[0]["value"])
             is_updated = True
 
-        # Updating its name from attribute values if it's necessary
-        entry.save_autoname()
+        # Preserve propagation when the name was already changed above.
+        entry.save_autoname(name_changed=job_register_referrals is not None)
 
         if custom_view.is_custom("after_update_entry_v2", entity_name):
             custom_view.call_custom("after_update_entry_v2", entity_name, user, entry)
@@ -899,8 +965,13 @@ class EntryRetrieveSerializer(EntryBaseSerializer):
 
     @extend_schema_field(serializers.ListField(child=EntryAttributeTypeSerializer()))
     def get_attrs(self, obj: Entry) -> list[EntryAttributeType]:
+        user: User = self.context["request"].user
+        label_reader = _display_label_reader(self.context)
+
         def get_attr_value(attr: Attribute) -> EntryAttributeValue:
-            attrv = attr.attrv_list[0] if len(attr.attrv_list) > 0 else None
+            # attrv_list is dynamically populated via Prefetch(to_attr="attrv_list")
+            attrv_list = attr.attrv_list  # type: ignore[attr-defined]
+            attrv = attrv_list[0] if len(attrv_list) > 0 else None
 
             if not attrv:
                 return {}
@@ -928,7 +999,7 @@ class EntryRetrieveSerializer(EntryBaseSerializer):
                     # referral chain, so bare .all() uses the cache.
                     return {
                         "as_array_object": [
-                            _build_object_payload(x.referral, display_attr_name)
+                            _build_object_payload(x.referral, display_attr_name, label_reader)
                             for x in attrv.data_array.all()
                             if x.referral and x.referral.is_active
                         ]
@@ -939,7 +1010,9 @@ class EntryRetrieveSerializer(EntryBaseSerializer):
                     array_named_object: list[EntryAttributeValueNamedObject] = [
                         {
                             "name": x.value,
-                            "object": _build_object_payload(x.referral, display_attr_name)
+                            "object": _build_object_payload(
+                                x.referral, display_attr_name, label_reader
+                            )
                             if x.referral and x.referral.is_active
                             else None,
                         }
@@ -967,7 +1040,11 @@ class EntryRetrieveSerializer(EntryBaseSerializer):
                         for x in attrv.data_array.all().select_related("referral__entry__schema")
                         if not (x.referral and not x.referral.is_active)
                     ]
-                    return {"as_array_named_object": array_named_object_boolean}
+                    return {
+                        "as_array_named_object": cast(
+                            list[EntryAttributeValueNamedObject], array_named_object_boolean
+                        )
+                    }
 
                 case AttrType.ARRAY_GROUP:
                     groups = [v.group for v in attrv.data_array.all()]
@@ -998,7 +1075,9 @@ class EntryRetrieveSerializer(EntryBaseSerializer):
 
                 case AttrType.OBJECT:
                     return {
-                        "as_object": _build_object_payload(attrv.referral, attr.schema.display_attr)
+                        "as_object": _build_object_payload(
+                            attrv.referral, attr.schema.display_attr, label_reader
+                        )
                         if attrv.referral and attrv.referral.is_active
                         else None,
                     }
@@ -1006,7 +1085,9 @@ class EntryRetrieveSerializer(EntryBaseSerializer):
                 case AttrType.NAMED_OBJECT:
                     named: EntryAttributeValueNamedObject = {
                         "name": attrv.value,
-                        "object": _build_object_payload(attrv.referral, attr.schema.display_attr)
+                        "object": _build_object_payload(
+                            attrv.referral, attr.schema.display_attr, label_reader
+                        )
                         if attrv.referral and attrv.referral.is_active
                         else None,
                     }
@@ -1128,8 +1209,8 @@ class EntryRetrieveSerializer(EntryBaseSerializer):
             for ea in obj.schema.attrs.filter(is_active=True).only("display_attr")
             if ea.display_attr
         }
-        parent_prefetches: list[Prefetch] = []
-        child_prefetches: list[Prefetch] = []
+        parent_prefetches: list["Prefetch[Any]"] = []
+        child_prefetches: list["Prefetch[Any]"] = []
         if display_attr_names:
             parent_prefetches.append(_make_display_attr_prefetch(display_attr_names))
             child_prefetches.append(_make_display_attr_prefetch(display_attr_names))
@@ -1161,8 +1242,6 @@ class EntryRetrieveSerializer(EntryBaseSerializer):
             .prefetch_related(attr_prefetch)
             .order_by("index")
         )
-
-        user: User = self.context["request"].user
 
         attrinfo: list[EntryAttributeType] = []
         for entity_attr in entity_attrs:
@@ -1199,7 +1278,7 @@ class EntryRetrieveSerializer(EntryBaseSerializer):
         return attrinfo
 
 
-class EntryCopySerializer(serializers.Serializer):
+class EntryCopySerializer(serializers.Serializer[Any]):
     copy_entry_names = serializers.ListField(
         child=serializers.CharField(),
         write_only=True,
@@ -1211,6 +1290,7 @@ class EntryCopySerializer(serializers.Serializer):
         fields = "copy_entry_names"
 
     def validate_copy_entry_names(self, copy_entry_names: list[str]) -> list[str]:
+        assert isinstance(self.instance, Entry)
         entry: Entry = self.instance
         duplicated_entries = Entry.objects.filter(
             name__in=copy_entry_names, schema=entry.schema, is_active=True
@@ -1231,7 +1311,7 @@ class EntryCopySerializer(serializers.Serializer):
         return copy_entry_names
 
 
-class AdvancedSearchResultAttrInfoSerializer(serializers.Serializer):
+class AdvancedSearchResultAttrInfoSerializer(serializers.Serializer[Any]):
     @extend_schema_field(
         {
             "type": "integer",
@@ -1254,13 +1334,13 @@ class AdvancedSearchResultAttrInfoSerializer(serializers.Serializer):
         return filter_key
 
 
-class AdvancedSearchJoinAttrInfoSerializer(serializers.Serializer):
+class AdvancedSearchJoinAttrInfoSerializer(serializers.Serializer[Any]):
     name = serializers.CharField()
     offset = serializers.IntegerField(default=0)
     attrinfo = AdvancedSearchResultAttrInfoSerializer(many=True)
 
 
-class EntryExportSerializer(serializers.Serializer):
+class EntryExportSerializer(serializers.Serializer[Any]):
     format = serializers.CharField(default="yaml")
     join_attrs = AdvancedSearchJoinAttrInfoSerializer(many=True, required=False, default=list)
 
@@ -1270,168 +1350,31 @@ class EntryExportSerializer(serializers.Serializer):
         return "yaml"
 
 
-class EntryImportAttributeSerializer(serializers.Serializer):
+class EntryImportAttributeSerializer(serializers.Serializer[Any]):
     name = serializers.CharField()
     value = AttributeValueField(allow_null=True)
 
 
-class EntryImportEntriesSerializer(serializers.Serializer):
+class EntryImportEntriesSerializer(serializers.Serializer[Any]):
     id = serializers.IntegerField(required=False)
     name = serializers.CharField()
     attrs = serializers.ListField(child=EntryImportAttributeSerializer(), required=False)
 
 
-class EntryImportEntitySerializer(serializers.Serializer):
+class EntryImportEntitySerializer(serializers.Serializer[Any]):
+    # Shape validation + OpenAPI schema for the API boundary only.  Resolving the
+    # name based references (and reading the already typed job params) lives in
+    # entry.services.resolve_import_entry_references, so the import and preview
+    # tasks do not round-trip through a DRF serializer just to convert references.
     entity = serializers.CharField()
     entries = serializers.ListField(child=EntryImportEntriesSerializer())
 
-    def validate(self, params: dict[str, Any]) -> dict[str, Any]:
-        # It runs only in the background, because it takes a long time to process.
-        if self.parent:
-            return params
 
-        def _convert_value_name_to_id(
-            attr_data: dict[str, Any], entity_attrs: dict[str, Any]
-        ) -> None:
-            def _object(
-                val: str | dict[str, Any] | None,
-                refs: list[Entity],
-            ) -> int | None:
-                if val:
-                    # for compatibility;
-                    # it will pick wrong entry if there are multiple entries with same name
-                    if isinstance(val, str):
-                        if len(refs) >= 2:
-                            Logger.warning(
-                                "ambiguous object given: entry name(%s), entity names(%s)",
-                                val,
-                                [x.name for x in refs],
-                            )
-                        ref_entry: Entry | None = Entry.objects.filter(
-                            name=val, schema__in=refs
-                        ).first()
-                        return ref_entry.id if ref_entry else 0
-                    # fully qualified entry, safer than above
-                    if isinstance(val, dict):
-                        ref_entry = Entry.objects.filter(
-                            name=val["name"], schema__name=val["entity"]
-                        ).first()
-                        return ref_entry.id if ref_entry else 0
-                return None
-
-            def _named_object(
-                val: dict[str, Any],
-                refs: list[Entity],
-                is_boolean: bool,
-            ) -> dict[str, Any]:
-                """Convert a named-object value of `{<name>: <referral>}` shape.
-
-                For (ARRAY_)NAMED_OBJECT_BOOLEAN, the exported boolean flag lives
-                either inside the referral (`{name: .., entity: .., boolean: ..}`,
-                the yaml export shape) or beside the name key
-                (`{<name>: <entry name>, boolean: ..}`). Accept both and carry the
-                flag over, otherwise it is dropped here and the attribute value is
-                never recognized as updated.
-                """
-                items = dict(val)
-                boolean: bool | None = None
-                if is_boolean and isinstance(items.get("boolean"), bool):
-                    boolean = items.pop("boolean")
-                if not items:
-                    return {}
-
-                name, referral = next(iter(items.items()))
-                if is_boolean and boolean is None and isinstance(referral, dict):
-                    boolean = referral.get("boolean")
-
-                converted = {"name": name, "id": _object(referral, refs)}
-                if is_boolean:
-                    converted["boolean"] = bool(boolean)
-
-                return converted
-
-            def _group(val: str) -> int | None:
-                if val:
-                    ref_group: Group | None = Group.objects.filter(name=val).first()
-                    return ref_group.id if ref_group else 0
-                return None
-
-            def _role(val: str) -> int | None:
-                if val:
-                    ref_role: Role | None = Role.objects.filter(name=val).first()
-                    return ref_role.id if ref_role else 0
-                return None
-
-            attr_type = entity_attrs[attr_data["name"]]["type"]
-            # _NAMED types also carry the BOOLEAN bit when they hold a boolean flag
-            is_boolean_named = bool(attr_type & AttrType._NAMED and attr_type & AttrType.BOOLEAN)
-
-            if entity_attrs[attr_data["name"]]["type"] & AttrType._ARRAY:
-                if not isinstance(attr_data["value"], list):
-                    return
-                for i, child_value in enumerate(attr_data["value"]):
-                    if entity_attrs[attr_data["name"]]["type"] & AttrType.OBJECT:
-                        if entity_attrs[attr_data["name"]]["type"] & AttrType._NAMED:
-                            if not isinstance(child_value, dict):
-                                return
-                            attr_data["value"][i] = _named_object(
-                                child_value,
-                                entity_attrs[attr_data["name"]]["refs"],
-                                is_boolean_named,
-                            )
-                        else:
-                            attr_data["value"][i] = _object(
-                                child_value, entity_attrs[attr_data["name"]]["refs"]
-                            )
-                    if entity_attrs[attr_data["name"]]["type"] & AttrType.GROUP:
-                        attr_data["value"][i] = _group(child_value)
-
-                    if entity_attrs[attr_data["name"]]["type"] & AttrType.ROLE:
-                        attr_data["value"][i] = _role(child_value)
-            else:
-                if entity_attrs[attr_data["name"]]["type"] & AttrType.OBJECT:
-                    if entity_attrs[attr_data["name"]]["type"] & AttrType._NAMED:
-                        if not isinstance(attr_data["value"], dict):
-                            return
-                        attr_data["value"] = _named_object(
-                            attr_data["value"],
-                            entity_attrs[attr_data["name"]]["refs"],
-                            is_boolean_named,
-                        )
-                    else:
-                        attr_data["value"] = _object(
-                            attr_data["value"], entity_attrs[attr_data["name"]]["refs"]
-                        )
-                if entity_attrs[attr_data["name"]]["type"] & AttrType.GROUP:
-                    attr_data["value"] = _group(attr_data["value"])
-                if entity_attrs[attr_data["name"]]["type"] & AttrType.ROLE:
-                    attr_data["value"] = _role(attr_data["value"])
-
-        entity: Entity | None = Entity.objects.filter(name=params["entity"], is_active=True).first()
-        if not entity:
-            return params
-        entity_attrs = {
-            entity_attr.name: {
-                "id": entity_attr.id,
-                "type": entity_attr.type,
-                "refs": [x for x in entity_attr.referral.filter(is_active=True)],
-            }
-            for entity_attr in entity.attrs.filter(is_active=True)
-        }
-        for entry_data in params["entries"]:
-            for attr_data in entry_data.get("attrs", []):
-                if attr_data["name"] in entity_attrs.keys():
-                    attr_data["id"] = entity_attrs[attr_data["name"]]["id"]
-                    _convert_value_name_to_id(attr_data, entity_attrs)
-
-        return params
-
-
-class EntryImportSerializer(serializers.ListSerializer):
+class EntryImportSerializer(serializers.ListSerializer[Any]):
     child = EntryImportEntitySerializer()
 
 
-class GetEntryAttrReferralSerializer(serializers.ModelSerializer):
+class GetEntryAttrReferralSerializer(serializers.ModelSerializer[ACLBase]):
     # display_label is filled only when the caller-side EntityAttr has
     # display_attr configured; declared as optional so the schema does not
     # force clients to expect the field on every response.
@@ -1455,7 +1398,9 @@ class GetEntryAttrReferralSerializer(serializers.ModelSerializer):
             data.pop("display_label", None)
             return data
         if display_attr_name and isinstance(obj, Entry):
-            data["display_label"] = _resolve_display_label(display_attr_name, obj)
+            data["display_label"] = _resolve_display_label(
+                display_attr_name, obj, _display_label_reader(self.context)
+            )
         else:
             data["display_label"] = None
         return data
@@ -1466,7 +1411,7 @@ class GetEntryAttrReferralListSerializer(serializers.Serializer[Any]):
     results = GetEntryAttrReferralSerializer(many=True)
 
 
-class AttributeSerializer(serializers.ModelSerializer):
+class AttributeSerializer(serializers.ModelSerializer[Attribute]):
     name = serializers.CharField(source="schema.name")
 
     class Meta:
@@ -1474,7 +1419,7 @@ class AttributeSerializer(serializers.ModelSerializer):
         fields = ("id", "name")
 
 
-class EntryHistoryAttributeValueListSerializer(serializers.ListSerializer):
+class EntryHistoryAttributeValueListSerializer(serializers.ListSerializer[Any]):
     """Custom list serializer to prefetch previous values efficiently"""
 
     def to_representation(self, data: Any) -> Any:
@@ -1502,7 +1447,7 @@ class EntryHistoryAttributeValueListSerializer(serializers.ListSerializer):
         return super().to_representation(data)
 
 
-class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
+class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer[AttributeValue]):
     type = serializers.IntegerField(source="data_type")
     created_user = serializers.CharField(source="created_user.username")
     curr_value = serializers.SerializerMethodField()
@@ -1525,6 +1470,7 @@ class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
         list_serializer_class = EntryHistoryAttributeValueListSerializer
 
     def _get_value(self, obj: AttributeValue) -> EntryAttributeValue:
+        label_reader = _display_label_reader(self.context)
         try:
             attr_type = AttrType(obj.data_type)
         except ValueError:
@@ -1548,7 +1494,7 @@ class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
                 # select_related for referral chain; bare .all() uses the cache.
                 return {
                     "as_array_object": [
-                        _build_object_payload(x.referral, display_attr_name)
+                        _build_object_payload(x.referral, display_attr_name, label_reader)
                         if x.referral and x.referral.is_active
                         else None
                         for x in obj.data_array.all()
@@ -1559,7 +1505,7 @@ class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
                 array_named_object: list[EntryAttributeValueNamedObject] = [
                     {
                         "name": x.value,
-                        "object": _build_object_payload(x.referral, display_attr_name)
+                        "object": _build_object_payload(x.referral, display_attr_name, label_reader)
                         if x.referral and x.referral.is_active
                         else None,
                     }
@@ -1572,8 +1518,9 @@ class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
                     {
                         "name": x.value,
                         "object": {
-                            "id": x.referral.id if x.referral else 0,
-                            "name": x.referral.name if x.referral else "",
+                            # x.referral is narrowed to non-None by the outer condition.
+                            "id": x.referral.id,
+                            "name": x.referral.name,
                             "schema": {
                                 "id": x.referral.entry.schema.id,
                                 "name": x.referral.entry.schema.name,
@@ -1587,10 +1534,18 @@ class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
                         "referral", "referral__entry__schema"
                     )
                 ]
-                return {"as_array_named_object": array_named_object_boolean}
+                return {
+                    "as_array_named_object": cast(
+                        list[EntryAttributeValueNamedObject], array_named_object_boolean
+                    )
+                }
 
             case AttrType.ARRAY_GROUP:
-                groups = [v.group for v in obj.data_array.all().select_related("group")]
+                groups: list[Group] = []
+                for v in obj.data_array.all().select_related("group"):
+                    # ARRAY_GROUP data_array entries always have group set.
+                    assert v.group is not None
+                    groups.append(v.group)
                 return {
                     "as_array_group": [
                         {
@@ -1602,7 +1557,11 @@ class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
                 }
 
             case AttrType.ARRAY_ROLE:
-                roles = [v.role for v in obj.data_array.all().select_related("role")]
+                roles: list[Role] = []
+                for v in obj.data_array.all().select_related("role"):
+                    # ARRAY_ROLE data_array entries always have role set.
+                    assert v.role is not None
+                    roles.append(v.role)
                 return {
                     "as_array_role": [
                         {
@@ -1624,7 +1583,9 @@ class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
 
             case AttrType.OBJECT:
                 return {
-                    "as_object": _build_object_payload(obj.referral, display_attr_name)
+                    "as_object": _build_object_payload(
+                        obj.referral, display_attr_name, label_reader
+                    )
                     if obj.referral and obj.referral.is_active
                     else None,
                 }
@@ -1632,7 +1593,7 @@ class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
             case AttrType.NAMED_OBJECT:
                 named: EntryAttributeValueNamedObject = {
                     "name": obj.value,
-                    "object": _build_object_payload(obj.referral, display_attr_name)
+                    "object": _build_object_payload(obj.referral, display_attr_name, label_reader)
                     if obj.referral and obj.referral.is_active
                     else None,
                 }
@@ -1699,7 +1660,7 @@ class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
         if hasattr(obj, "_prefetched_previous_value"):
             prev_value = obj._prefetched_previous_value
             if prev_value:
-                return prev_value.id
+                return int(prev_value.id)
             return None
 
         # Fallback to the original method if not prefetched
@@ -1709,7 +1670,7 @@ class EntryHistoryAttributeValueSerializer(serializers.ModelSerializer):
         return None
 
 
-class EntryAttributeValueRestoreSerializer(serializers.ModelSerializer):
+class EntryAttributeValueRestoreSerializer(serializers.ModelSerializer[AttributeValue]):
     class Meta:
         model = AttributeValue
         fields: list[str] = []
@@ -1733,50 +1694,8 @@ class EntryAttributeValueRestoreSerializer(serializers.ModelSerializer):
 
         value: str | int | float | bool | dict[str, Any] | list[Any] | None
 
-        # Prepare value based on data_type
-        match instance.data_type:
-            case AttrType.STRING | AttrType.TEXT | AttrType.NUMBER | AttrType.SELECT:
-                value = instance.value
-            case AttrType.BOOLEAN:
-                value = instance.boolean
-            case AttrType.DATE:
-                value = instance.date.isoformat() if instance.date else None
-            case AttrType.DATETIME:
-                value = instance.datetime.isoformat() if instance.datetime else None
-            case AttrType.OBJECT:
-                value = instance.referral.id if instance.referral else None
-            case AttrType.GROUP:
-                value = instance.group.id if instance.group else None
-            case AttrType.ROLE:
-                value = instance.role.id if instance.role else None
-            case AttrType.NAMED_OBJECT:
-                value = {
-                    "name": instance.value if instance.value else "",
-                    "id": instance.referral.id if instance.referral else None,
-                }
-            case AttrType.ARRAY_STRING | AttrType.ARRAY_NUMBER | AttrType.MULTI_SELECT:
-                array_data = list(instance.data_array.all())
-                value = [item.value for item in array_data]
-            case AttrType.ARRAY_OBJECT:
-                array_data = list(instance.data_array.all())
-                value = [item.referral.id for item in array_data if item.referral]
-            case AttrType.ARRAY_GROUP:
-                array_data = list(instance.data_array.all())
-                value = [item.group.id for item in array_data if item.group]
-            case AttrType.ARRAY_ROLE:
-                array_data = list(instance.data_array.all())
-                value = [item.role.id for item in array_data if item.role]
-            case AttrType.ARRAY_NAMED_OBJECT:
-                array_data = list(instance.data_array.all())
-                value = [
-                    {
-                        "name": item.value if item.value else "",
-                        "id": item.referral.id if item.referral else None,
-                    }
-                    for item in array_data
-                ]
-            case _:
-                value = instance.value
+        # Prepare value in the form add_value() accepts
+        value = instance.to_input_value()
 
         # SELECT/MULTI_SELECT restoration may resurrect a value that has since
         # been removed from EntityAttr.choices. add_value() now strictly
@@ -1806,7 +1725,7 @@ class EntryAttributeValueRestoreSerializer(serializers.ModelSerializer):
         return instance
 
 
-class EntryHintSerializer(serializers.Serializer):
+class EntryHintSerializer(serializers.Serializer[Any]):
     @extend_schema_field(
         {
             "type": "integer",
@@ -1834,13 +1753,13 @@ class EntryHintSerializer(serializers.Serializer):
         return filter_key
 
 
-class AdvancedSearchSortSerializer(serializers.Serializer):
+class AdvancedSearchSortSerializer(serializers.Serializer[Any]):
     # An attribute name listed in attrinfo, or "__entry_name__" to sort by entry name.
     target_attrname = serializers.CharField()
     order = serializers.ChoiceField(choices=["asc", "desc"], default="asc")
 
 
-class AdvancedSearchSerializer(serializers.Serializer):
+class AdvancedSearchSerializer(serializers.Serializer[Any]):
     entities = serializers.ListField(child=serializers.IntegerField())
     attrinfo = AdvancedSearchResultAttrInfoSerializer(many=True)
     join_attrs = AdvancedSearchJoinAttrInfoSerializer(many=True, required=False)
@@ -1873,43 +1792,50 @@ class AdvancedSearchSerializer(serializers.Serializer):
         return join_attrs
 
 
-class AdvancedSearchResultValueAttrSerializer(serializers.Serializer):
+class AdvancedSearchResultValueAttrSerializer(serializers.Serializer[Any]):
     type = serializers.IntegerField()
-    value = EntryAttributeValueSerializer()
+    value = EntryAttributeValueSerializer(allow_null=True)
     is_readable = serializers.BooleanField()
 
 
-class AdvancedSearchResultValueEntrySerializer(serializers.Serializer):
+class AdvancedSearchResultValueEntrySerializer(serializers.Serializer[Any]):
     id = serializers.IntegerField()
     name = serializers.CharField()
 
 
-class AdvancedSearchResultValueEntitySerializer(serializers.Serializer):
+class AdvancedSearchResultValueEntitySerializer(serializers.Serializer[Any]):
     id = serializers.IntegerField()
     name = serializers.CharField()
 
 
-class AdvancedSearchResultValueReferralSerializer(serializers.Serializer):
+class AdvancedSearchResultValueReferralSerializer(serializers.Serializer[Any]):
     id = serializers.IntegerField()
     name = serializers.CharField()
     schema = EntityAttributeTypeSerializer()
 
 
-class AdvancedSearchResultValueSerializer(serializers.Serializer):
+class AdvancedSearchResultJoinedAttrSerializer(serializers.Serializer[Any]):
+    values = AdvancedSearchResultValueAttrSerializer(many=True)
+
+
+class AdvancedSearchResultValueSerializer(serializers.Serializer[Any]):
     attrs = serializers.DictField(child=AdvancedSearchResultValueAttrSerializer())
+    joined_attrs = serializers.DictField(
+        child=AdvancedSearchResultJoinedAttrSerializer(), required=False
+    )
     entry = AdvancedSearchResultValueEntrySerializer()
     entity = AdvancedSearchResultValueEntitySerializer()
     referrals = AdvancedSearchResultValueReferralSerializer(many=True, required=False)
     is_readable = serializers.BooleanField()
 
 
-class AdvancedSearchResultSerializer(serializers.Serializer):
+class AdvancedSearchResultSerializer(serializers.Serializer[Any]):
     count = serializers.IntegerField()
     values = AdvancedSearchResultValueSerializer(many=True)
     total_count = serializers.IntegerField()
 
 
-class AdvancedSearchResultExportSerializer(serializers.Serializer):
+class AdvancedSearchResultExportSerializer(serializers.Serializer[Any]):
     entities = serializers.ListField(child=serializers.IntegerField())
     attrinfo = AdvancedSearchResultAttrInfoSerializer(many=True)
     join_attrs = AdvancedSearchJoinAttrInfoSerializer(many=True, required=False)
@@ -1919,6 +1845,8 @@ class AdvancedSearchResultExportSerializer(serializers.Serializer):
     exclude_referrals = serializers.ListField(child=serializers.IntegerField(), required=False)
     is_all_entities = serializers.BooleanField(default=False)
     export_style = serializers.CharField()
+    split_array_values = serializers.BooleanField(required=False)
+    column_order = serializers.ListField(child=serializers.CharField(), required=False)
     hint_entry = EntryHintSerializer(required=False)
 
     def validate_entities(self, entities: list[int]) -> list[int]:
@@ -1932,6 +1860,10 @@ class AdvancedSearchResultExportSerializer(serializers.Serializer):
         return export_style
 
     def validate(self, params: dict[str, Any]) -> dict[str, Any]:
+        # Store the default layout the same way as existing export jobs.
+        if params.get("split_array_values") is True or params["export_style"] != "csv":
+            params.pop("split_array_values", None)
+
         if params["is_all_entities"]:
             attr_names = [x["name"] for x in params["attrinfo"]]
             params["entities"] = list(
@@ -1972,7 +1904,7 @@ class AdvancedSearchResultExportSerializer(serializers.Serializer):
         job.run()
 
 
-class EntrySelfHistoryListSerializer(serializers.ListSerializer):
+class EntrySelfHistoryListSerializer(serializers.ListSerializer[Any]):
     """Custom list serializer to prefetch previous names efficiently"""
 
     def to_representation(self, data: Any) -> Any:
@@ -1999,7 +1931,7 @@ class EntrySelfHistoryListSerializer(serializers.ListSerializer):
         return super().to_representation(data)
 
 
-class EntrySelfHistorySerializer(serializers.ModelSerializer):
+class EntrySelfHistorySerializer(serializers.ModelSerializer[Any]):
     """Serializer for Entry self history records using simple_history"""
 
     history_user = serializers.CharField(source="history_user.username", default="システム")
@@ -2022,20 +1954,65 @@ class EntrySelfHistorySerializer(serializers.ModelSerializer):
         return getattr(obj, "_prefetched_prev_name", None)
 
 
-class EntrySelfHistoryRestoreSerializer(serializers.Serializer):
+class EntrySelfHistoryRestoreSerializer(serializers.Serializer[Any]):
     """Serializer for restoring Entry self history"""
 
     history_id = serializers.IntegerField()
 
 
-class EntryBulkUpdateSerializer(serializers.Serializer):
+class EntryBulkUpdateSerializer(serializers.Serializer[Any]):
     modelid = serializers.IntegerField(required=True)
+    entry_ids = serializers.ListField(
+        child=serializers.IntegerField(), required=False, min_length=1
+    )
     value = AttributeDataSerializer()
     attrinfo = AdvancedSearchResultAttrInfoSerializer(many=True, required=False)
     referral_name = serializers.CharField(required=False, allow_blank=True)
     hint_entry = EntryHintSerializer(required=False)
 
 
-class ItemRollbackSerializer(serializers.Serializer):
+class ItemRollbackSerializer(serializers.Serializer[Any]):
     targets = serializers.ListField(child=serializers.IntegerField(), min_length=1)
     at = serializers.DateTimeField()
+
+
+class BulkRollbackJobSerializer(serializers.Serializer[Any]):
+    """Response of starting a bulk edit rollback job."""
+
+    job_id = serializers.IntegerField()
+
+
+class BulkRollbackRequestSerializer(serializers.Serializer[Any]):
+    """Request body of starting a bulk edit rollback job."""
+
+    skip_updated = serializers.BooleanField(
+        default=True,
+        help_text="If true, values changed after the bulk edit are not restored.",
+    )
+
+
+class BulkRollbackCheckValueSerializer(serializers.Serializer[Any]):
+    """A stored attribute value as shown by the bulk rollback check."""
+
+    value = serializers.JSONField()
+    created_time = serializers.DateTimeField()
+    created_user = serializers.CharField()
+
+
+class BulkRollbackCheckItemSerializer(serializers.Serializer[Any]):
+    entry_id = serializers.IntegerField()
+    entry_name = serializers.CharField()
+    attr_id = serializers.IntegerField()
+    attr_name = serializers.CharField()
+    before = BulkRollbackCheckValueSerializer(allow_null=True)
+    after = BulkRollbackCheckValueSerializer(allow_null=True)
+    current = BulkRollbackCheckValueSerializer(allow_null=True)
+    rollbackable = serializers.BooleanField()
+
+
+class BulkRollbackCheckSerializer(serializers.Serializer[Any]):
+    job_id = serializers.IntegerField()
+    executed_at = serializers.DateTimeField()
+    executed_user = serializers.CharField()
+    has_already_been_rolled_back = serializers.BooleanField()
+    items = BulkRollbackCheckItemSerializer(many=True)

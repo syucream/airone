@@ -99,6 +99,61 @@ const switchValue = (id, name) => ({
   schema: refSwitch,
 });
 
+const triggerAttr = (id, name, type) => ({ id, name, type });
+
+const triggerFixture = {
+  id: 1,
+  entity: { id: 1, name: "Server", permission: ACL_FULL },
+  conditions: [
+    {
+      id: 1,
+      attr: triggerAttr(11, "hostname", 2),
+      str_cond: "web",
+      ref_cond: null,
+      bool_cond: false,
+      is_unmatch: false,
+    },
+    {
+      id: 2,
+      attr: triggerAttr(13, "backup_switches", 1025),
+      str_cond: null,
+      ref_cond: switchValue(21, "switch-backup-01"),
+      bool_cond: false,
+      is_unmatch: false,
+    },
+    {
+      id: 3,
+      attr: triggerAttr(17, "is_virtual", 8),
+      str_cond: null,
+      ref_cond: null,
+      bool_cond: true,
+      is_unmatch: false,
+    },
+  ],
+  actions: [
+    {
+      id: 1,
+      attr: triggerAttr(11, "hostname", 2),
+      values: [
+        { id: 1, str_cond: "triggered", ref_cond: null, bool_cond: null },
+      ],
+    },
+    {
+      id: 2,
+      attr: triggerAttr(23, "aliases", 1026),
+      values: [
+        { id: 1, str_cond: "alias-a", ref_cond: null, bool_cond: null },
+        { id: 2, str_cond: "alias-b", ref_cond: null, bool_cond: null },
+      ],
+    },
+    {
+      id: 3,
+      attr: triggerAttr(17, "is_virtual", 8),
+      values: [{ id: 1, str_cond: null, ref_cond: null, bool_cond: true }],
+    },
+  ],
+};
+
 const serverEntity = {
   id: 1,
   name: "Server",
@@ -318,8 +373,13 @@ const html = `<!doctype html>
       };
     </script>
   </head>
-  <body>
-    <div id="app"></div>
+  <!-- Mirrors templates/frontend/index.html so layout checks match production. -->
+  <body style="margin: 0px; overflow-y: scroll">
+    <div
+      id="app"
+      class="columns"
+      style="min-height: 100vh; display: flex; flex-direction: column"
+    ></div>
     <script src="/static/js/ui.js"></script>
   </body>
 </html>`;
@@ -360,6 +420,32 @@ const handleApi = async (req, res, parsed) => {
             { id: 2, name: "Switch" },
           ],
           priority: 10,
+          permission: ACL_FULL,
+        },
+        // Extra categories without models so the dashboard grid spans more
+        // than one row, which the responsive layout checks rely on.
+        {
+          id: 2,
+          name: "Network",
+          note: "",
+          models: [],
+          priority: 20,
+          permission: ACL_FULL,
+        },
+        {
+          id: 3,
+          name: "Facilities",
+          note: "",
+          models: [],
+          priority: 30,
+          permission: ACL_FULL,
+        },
+        {
+          id: 4,
+          name: "Long category name used to check text wrapping",
+          note: "",
+          models: [],
+          priority: 40,
           permission: ACL_FULL,
         },
       ]),
@@ -531,6 +617,22 @@ const handleApi = async (req, res, parsed) => {
     res.end();
     return true;
   }
+  if (
+    req.method === "GET" &&
+    /^\/entry\/api\/v2\/\d+\/attr_referrals$/.test(pathname)
+  ) {
+    // Candidates for object-typed attributes in the entry form.
+    json(res, 200, {
+      has_restricted_items: false,
+      results: [
+        [20, "switch-core-01"],
+        [21, "switch-backup-01"],
+        [22, "switch-uplink-01"],
+        [23, "switch-standby-01"],
+      ].map(([id, name]) => ({ id, name, display_label: name })),
+    });
+    return true;
+  }
   if (req.method === "GET" && pathname === "/entry/api/v2/1/referral") {
     json(res, 200, paginated([]));
     return true;
@@ -551,7 +653,11 @@ const handleApi = async (req, res, parsed) => {
     return true;
   }
   if (req.method === "GET" && pathname === "/trigger/api/v2") {
-    json(res, 200, paginated([]));
+    json(res, 200, paginated([triggerFixture]));
+    return true;
+  }
+  if (req.method === "GET" && pathname === "/trigger/api/v2/1") {
+    json(res, 200, triggerFixture);
     return true;
   }
   if (req.method === "GET" && pathname === "/job/api/v2/jobs") {
@@ -659,6 +765,21 @@ const handleApi = async (req, res, parsed) => {
       200,
       state.groups.map(({ id, name }) => ({ id, name, children: [] })),
     );
+    return true;
+  }
+  if (req.method === "GET" && pathname === "/entry/api/v2/search") {
+    const query = (parsed.query.query ?? "").toString().toLowerCase();
+    const serverSchema = { id: 1, name: "Server" };
+    const results = [
+      { id: 1, name: "web-01", schema: serverSchema },
+      { id: 101, name: "web-02", schema: serverSchema },
+      {
+        id: 102,
+        name: "web-server-with-a-very-long-hostname-for-layout-checks.example.test",
+        schema: serverSchema,
+      },
+    ].filter(({ name }) => name.toLowerCase().includes(query));
+    json(res, 200, results);
     return true;
   }
   if (req.method === "POST" && pathname === "/entry/api/v2/advanced_search") {

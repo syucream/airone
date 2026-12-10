@@ -1,5 +1,7 @@
 import csv
 import io
+from collections.abc import Iterator
+from itertools import product
 from typing import Any
 
 import yaml
@@ -15,27 +17,71 @@ from job.models import Job, JobOperation
 from job.params import SearchExportParams
 
 
+def iter_csv_records(
+    values: list[AdvancedSearchResultRecord], attr_names: list[str]
+) -> Iterator[AdvancedSearchResultRecord]:
+    """Emit one element per array cell, repeating other values on each row.
+
+    Independent arrays produce all combinations. Joined source arrays have
+    already been narrowed to the reference belonging to each joined row.
+    """
+    for record in values:
+        arrays = {
+            name: record.attrs[name]["value"] or [None]
+            for name in dict.fromkeys(attr_names)
+            if name in record.attrs
+            and record.attrs[name].get("type", 0) & AttrType._ARRAY
+            and isinstance(record.attrs[name].get("value"), list)
+        }
+        if not arrays:
+            yield record
+            continue
+        for items in product(*arrays.values()):
+            row = record.model_copy(deep=True)
+            for name, item in zip(arrays, items):
+                row.attrs[name]["value"] = [] if item is None else [item]
+            yield row
+
+
 def _csv_export(
     job: Job,
     values: list[AdvancedSearchResultRecord],
     recv_data: dict[str, Any],
     has_referral: bool,
+    *,
+    split_array_values: bool = True,
 ) -> io.StringIO | None:
     output = io.StringIO(newline="")
-    # Use LF as the row terminator to match the LF used when joining array
-    # values; mixing CRLF terminators with bare-LF cell separators makes
-    # editors render the row-terminating CR as a stray ^M control character.
+    # Keep LF row terminators consistent with multiline text values.
     writer = csv.writer(output, lineterminator="\n")
 
-    # write first line of CSV
+    # Entity is always the first column. The saved UI order applies to Name
+    # and attributes; Referral remains the trailing fixed column.
+    column_keys = ["__entity__", "__entry_name__"] + [x["name"] for x in recv_data["attrinfo"]]
     if has_referral is not False:
-        writer.writerow(
-            ["Name"] + ["Entity"] + [x["name"] for x in recv_data["attrinfo"]] + ["Referral"]
+        column_keys.append("__referral__")
+    requested_order = recv_data.get("column_order")
+    if requested_order:
+        ordered_keys = list(
+            dict.fromkeys(
+                key for key in requested_order if key != "__entity__" and key in column_keys
+            )
         )
-    else:
-        writer.writerow(["Name"] + ["Entity"] + [x["name"] for x in recv_data["attrinfo"]])
+        ordered_keys.extend(
+            key for key in column_keys if key not in ordered_keys and key != "__entity__"
+        )
+        column_keys = ["__entity__", *ordered_keys]
+    header_by_key = {
+        "__entry_name__": "Name",
+        "__entity__": "Entity",
+        "__referral__": "Referral",
+        **{x["name"]: x["name"] for x in recv_data["attrinfo"]},
+    }
+    writer.writerow([header_by_key[key] for key in column_keys])
 
-    for index, entry_info in enumerate(values):
+    attr_names = [attr["name"] for attr in recv_data["attrinfo"]]
+    records = iter_csv_records(values, attr_names) if split_array_values else iter(values)
+    for index, entry_info in enumerate(records):
         line_data = [entry_info.entry["name"]]
 
         # Abort processing when job is canceled
@@ -55,11 +101,11 @@ def _csv_export(
             value = entry_info.attrs[attrinfo["name"]]
 
             vtype = None
-            if (value is not None) and ("type" in value):
+            if "type" in value:
                 vtype = value["type"]
 
             vval: Any = None
-            if (value is not None) and ("value" in value):
+            if "value" in value:
                 vval = value["value"]
 
             if not value or "value" not in value or value["value"] is None:
@@ -85,6 +131,12 @@ def _csv_export(
                     line_data.append(
                         "%s: %s" % (k, v["name"]) if isinstance(v, dict) else "%s: " % k
                     )
+
+                case AttrType.SELECT:
+                    line_data.append(str(vval.get("label", "")) if isinstance(vval, dict) else "")
+
+                case AttrType.MULTI_SELECT:
+                    line_data.append("\n".join(str(item.get("label", "")) for item in vval))
 
                 case AttrType.ARRAY_STRING:
                     line_data.append("\n".join(natsorted(vval)))
@@ -122,7 +174,17 @@ def _csv_export(
                 )
             )
 
-        writer.writerow(line_data)
+        value_by_key = {
+            "__entry_name__": line_data[0],
+            "__entity__": line_data[1],
+            **{
+                attr["name"]: line_data[index + 2]
+                for index, attr in enumerate(recv_data["attrinfo"])
+            },
+        }
+        if has_referral is not False:
+            value_by_key["__referral__"] = line_data[-1]
+        writer.writerow([value_by_key[key] for key in column_keys])
 
     return output
 

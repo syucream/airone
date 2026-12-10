@@ -9,20 +9,22 @@ import {
   Typography,
 } from "@mui/material";
 import { styled } from "@mui/material/styles";
-import { FC, Suspense, useCallback, useMemo, useState } from "react";
+import { FC, Suspense, useMemo, useState } from "react";
 import { Link } from "react-router";
 
 import { GroupControlMenu } from "../components/group/GroupControlMenu";
-import { GroupImportModal } from "../components/group/GroupImportModal";
 import { GroupTreeRoot } from "../components/group/GroupTreeRoot";
 
 import { AironeLink } from "components";
 import { AironeBreadcrumbs } from "components/common/AironeBreadcrumbs";
+import { CommonImportModal } from "components/common/CommonImportModal";
+import { ExportButton } from "components/common/ExportButton";
 import { Loading } from "components/common/Loading";
 import { PageHeader } from "components/common/PageHeader";
 import { SearchBox } from "components/common/SearchBox";
 import { usePageTitle } from "hooks/usePageTitle";
 import { usePagodaSWR } from "hooks/usePagodaSWR";
+import { useTranslation } from "hooks/useTranslation";
 import { aironeApiClient } from "repository/AironeApiClient";
 import { newGroupPath, topPath } from "routes/Routes";
 import { TITLE_TEMPLATES } from "services";
@@ -46,6 +48,7 @@ const UserListPanel = styled(Box)(({ theme }) => ({
 }));
 
 const GroupListContent: FC = () => {
+  const { t } = useTranslation();
   const [keyword, setKeyword] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
   const [groupAnchorEls, setGroupAnchorEls] = useState<{
@@ -90,9 +93,7 @@ const GroupListContent: FC = () => {
     >
       <Box flex={1}>
         <StyledContainer>
-          <Typography>
-            選択したいグループにチェックマークを入れてください。
-          </Typography>
+          <Typography>{t("group.list.selectHelp")}</Typography>
           <Divider sx={{ mt: "16px" }} />
           <GroupTreeRoot
             groupTrees={groupTrees}
@@ -112,9 +113,13 @@ const GroupListContent: FC = () => {
       </Box>
 
       <UserListPanel>
-        <Typography>属するユーザ(計 {usersInGroup?.length ?? 0})</Typography>
+        <Typography>
+          {t("group.list.memberCount", {
+            count: usersInGroup?.length ?? 0,
+          })}
+        </Typography>
         <SearchBox
-          placeholder="ユーザを絞り込む"
+          placeholder={t("group.list.searchPlaceholder")}
           value={keyword}
           onChange={(e) => {
             setKeyword(e.target.value);
@@ -134,11 +139,8 @@ const GroupListContent: FC = () => {
 };
 
 export const GroupListPage: FC = () => {
+  const { t } = useTranslation();
   const [openImportModal, setOpenImportModal] = useState(false);
-
-  const handleExport = useCallback(async () => {
-    await aironeApiClient.exportGroups("group.yaml");
-  }, []);
 
   const isSuperuser = ServerContext.getInstance()?.user?.isSuperuser ?? false;
   const isReadonly = ServerContext.getInstance()?.user?.isReadonly ?? false;
@@ -151,28 +153,21 @@ export const GroupListPage: FC = () => {
         <Typography component={AironeLink} to={topPath()}>
           Top
         </Typography>
-        <Typography color="textPrimary">グループ管理</Typography>
+        <Typography color="textPrimary">{t("group.list.pageTitle")}</Typography>
       </AironeBreadcrumbs>
 
-      <PageHeader title="グループ管理">
-        <Button
-          variant="contained"
-          color="info"
-          sx={{ margin: "0 4px" }}
-          onClick={handleExport}
-        >
-          エクスポート
-        </Button>
+      <PageHeader title={t("group.list.pageTitle")}>
+        <ExportButton onExport={() => aironeApiClient.exportGroups()} />
         <Button
           variant="contained"
           color="info"
           sx={{ margin: "0 4px" }}
           onClick={() => setOpenImportModal(true)}
-          disabled={isReadonly}
+          disabled={!isSuperuser || isReadonly}
         >
-          インポート
+          {t("common.import")}
         </Button>
-        <GroupImportModal
+        <CommonImportModal
           openImportModal={openImportModal}
           closeImportModal={() => setOpenImportModal(false)}
         />
@@ -184,7 +179,7 @@ export const GroupListPage: FC = () => {
           to={newGroupPath()}
           sx={{ height: "48px", borderRadius: "24px", ml: "16px" }}
         >
-          <AddIcon /> 新規グループを作成
+          <AddIcon /> {t("group.list.createNew")}
         </Button>
       </PageHeader>
 

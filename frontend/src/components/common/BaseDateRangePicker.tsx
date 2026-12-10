@@ -1,6 +1,15 @@
 import { Box, Button, Typography } from "@mui/material";
 import { DateTimePicker, DesktopDatePicker } from "@mui/x-date-pickers";
+import { getUnixTime, isValid } from "date-fns";
 import { FC, useState } from "react";
+
+import { useTranslation } from "../../hooks/useTranslation";
+
+import {
+  parseCalendarDate,
+  serializeCalendarDate,
+  serializeDateTime,
+} from "services/DateUtil";
 
 interface BaseDateRangePickerProps {
   initialStart?: string;
@@ -23,36 +32,45 @@ export const BaseDateRangePicker: FC<BaseDateRangePickerProps> = ({
   ampm = false,
   isDateTime = false,
 }) => {
-  const [draftDates, setDraftDates] = useState<{
-    start: Date | null;
-    end: Date | null;
-  }>({
-    start: initialStart ? new Date(initialStart) : null,
-    end: initialEnd ? new Date(initialEnd) : null,
-  });
+  const { t } = useTranslation();
+  function getInitialDates() {
+    const parseDate = isDateTime
+      ? (value: string) => new Date(value)
+      : parseCalendarDate;
+    return {
+      start: initialStart ? parseDate(initialStart) : null,
+      end: initialEnd ? parseDate(initialEnd) : null,
+    };
+  }
+
+  const [draftDates, setDraftDates] = useState(getInitialDates);
   const [isEditing, setIsEditing] = useState(false);
 
   // Reset drafts when the initial values change (render-time adjustment
   // instead of an effect; see "You Might Not Need an Effect" in React docs).
-  const [prevInitial, setPrevInitial] = useState({ initialStart, initialEnd });
+  const [prevInitial, setPrevInitial] = useState({
+    initialStart,
+    initialEnd,
+    isDateTime,
+  });
   if (
     prevInitial.initialStart !== initialStart ||
-    prevInitial.initialEnd !== initialEnd
+    prevInitial.initialEnd !== initialEnd ||
+    prevInitial.isDateTime !== isDateTime
   ) {
-    setPrevInitial({ initialStart, initialEnd });
-    setDraftDates({
-      start: initialStart ? new Date(initialStart) : null,
-      end: initialEnd ? new Date(initialEnd) : null,
-    });
+    setPrevInitial({ initialStart, initialEnd, isDateTime });
+    setDraftDates(getInitialDates());
     setIsEditing(false);
   }
 
-  // Derived from draftDates; no state needed.
+  // Existing search URLs can include fractions that the picker does not display.
   const validationError =
-    draftDates.start && draftDates.end && draftDates.start > draftDates.end
+    draftDates.start &&
+    draftDates.end &&
+    getUnixTime(draftDates.start) > getUnixTime(draftDates.end)
       ? isDateTime
-        ? "終了日時は開始日時以降を指定してください"
-        : "終了日は開始日以降を指定してください"
+        ? t("dateRangePicker.invalidDateTimeRange")
+        : t("dateRangePicker.invalidDateRange")
       : null;
 
   const handleDateChange = (type: "start" | "end", date: Date | null) => {
@@ -63,27 +81,24 @@ export const BaseDateRangePicker: FC<BaseDateRangePickerProps> = ({
     setIsEditing(true);
   };
 
-  const formatDate = (date: Date | null): string => {
-    if (!date) return "";
-    if (isDateTime) {
-      return new Date(
-        date.getTime() - date.getTimezoneOffset() * 60000,
-      ).toISOString();
-    } else {
-      return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-        .toISOString()
-        .split("T")[0];
-    }
-  };
-
   const handleApply = () => {
-    if (validationError != null) return;
-    onApply(formatDate(draftDates.start), formatDate(draftDates.end));
+    const { start, end } = draftDates;
+    if (!start || !end || !isValid(start) || !isValid(end) || validationError)
+      return;
+    if (isDateTime) {
+      onApply(serializeDateTime(start), serializeDateTime(end));
+    } else {
+      onApply(serializeCalendarDate(start), serializeCalendarDate(end));
+    }
     setIsEditing(false);
   };
 
-  const startLabel = isDateTime ? "開始日時" : "開始日";
-  const endLabel = isDateTime ? "終了日時" : "終了日";
+  const startLabel = isDateTime
+    ? t("dateRangePicker.startDateTime")
+    : t("dateRangePicker.startDate");
+  const endLabel = isDateTime
+    ? t("dateRangePicker.endDateTime")
+    : t("dateRangePicker.endDate");
 
   const DatePickerComponent = isDateTime ? DateTimePicker : DesktopDatePicker;
 
@@ -127,20 +142,20 @@ export const BaseDateRangePicker: FC<BaseDateRangePickerProps> = ({
       {isEditing && (
         <Box display="flex" gap={1}>
           <Button variant="outlined" size="small" onClick={onCancel}>
-            キャンセル
+            {t("common.cancel")}
           </Button>
           <Button
             variant="contained"
             size="small"
             onClick={handleApply}
             disabled={
-              !draftDates.start ||
-              !draftDates.end ||
+              !isValid(draftDates.start) ||
+              !isValid(draftDates.end) ||
               !!validationError ||
               disabled
             }
           >
-            適用
+            {t("common.apply")}
           </Button>
         </Box>
       )}
