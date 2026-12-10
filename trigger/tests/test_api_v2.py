@@ -235,6 +235,10 @@ class APITest(AironeViewTest):
             self.entry_tom,
         )
 
+    def test_create_trigger_condition_without_entity_id(self):
+        resp = self.client.post("/trigger/api/v2/", json.dumps({}), "application/json")
+        self.assertEqual(resp.status_code, 400)
+
     def test_create_trigger_condition_with_wrong_params_in_conditions(self):
         # send request with parameter that EnttiyAttr in conditions is incompatible with Entity
         params = {

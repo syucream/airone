@@ -137,6 +137,23 @@ class ViewTest(AironeViewTest):
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
         self.assertTrue(Group.objects.filter(name="hoge").exists())
 
+    def test_create_and_update_group_with_unknown_member(self):
+        self.admin_login()
+        user = self._create_user("member")
+        unknown = user.id + 9999
+
+        params = {"name": "hoge", "members": [user.id, unknown]}
+        resp = self.client.post("/group/api/v2/groups", json.dumps(params), "application/json")
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Group.objects.filter(name="hoge").exists())
+
+        group = self._create_group("fuga")
+        params = {"name": "fuga", "members": [unknown]}
+        resp = self.client.put(
+            "/group/api/v2/groups/%s" % group.id, json.dumps(params), "application/json"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
     def test_display_name_is_optional_and_not_unique(self):
         self.admin_login()
 

@@ -7,6 +7,7 @@ from rest_framework.exceptions import ValidationError
 
 from airone.lib.drf import (
     InvalidValueError,
+    RequiredParameterError,
 )
 from entity.api_v2.serializers import (
     EntityAttrSerializer,
@@ -159,12 +160,14 @@ class TriggerParentBaseSerializer(serializers.ModelSerializer[TriggerParent]):
         fields = ["id", "entity_id", "conditions", "actions"]
 
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
+        if "entity_id" not in data:
+            raise RequiredParameterError("entity_id is required")
         entity = Entity.objects.filter(id=data["entity_id"], is_active=True).first()
         if not entity:
             raise ValidationError("Invalid entity_id(%s) was specified" % data["entity_id"])
 
         # Element in conditions and actions is necessary at least one
-        if not data["conditions"] or not data["actions"]:
+        if not data.get("conditions") or not data.get("actions"):
             raise InvalidValueError(
                 "Configuration of condotions or actions is required at least one"
             )

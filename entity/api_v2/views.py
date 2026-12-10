@@ -10,7 +10,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import filters, generics, serializers, status, viewsets
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.pagination import LimitOffsetPagination, PageNumberPagination
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.request import Request
@@ -212,7 +212,11 @@ class EntityAPI(viewsets.ModelViewSet[Entity]):
         exclude_condition: dict[str, Any] = {}
 
         if is_toplevel is not None:
-            if strtobool(is_toplevel):
+            try:
+                toplevel = strtobool(is_toplevel)
+            except ValueError:
+                raise ValidationError({"is_toplevel": "must be a boolean"})
+            if toplevel:
                 filter_condition["status"] = F("status").bitor(Entity.STATUS_TOP_LEVEL)
             else:
                 exclude_condition["status"] = F("status").bitor(Entity.STATUS_TOP_LEVEL)
@@ -364,13 +368,15 @@ class EntityEntryAPI(PluginOverrideMixin, viewsets.ModelViewSet[Entry]):
         user = cast(User, request.user)
 
         # Set schema to entity_id and let the serializer validate it
-        # This allows proper validation error response for non-existent entities
-        request.data["schema"] = entity_id
+        # This allows proper validation error response for non-existent entities.
+        # Copy first: form-encoded request data is an immutable QueryDict.
+        data = request.data.dict() if hasattr(request.data, "dict") else dict(request.data)
+        data["schema"] = entity_id
 
-        serializer = EntryCreateSerializer(data=request.data, context={"_user": user})
+        serializer = EntryCreateSerializer(data=data, context={"_user": user})
         serializer.is_valid(raise_exception=True)
 
-        job = Job.new_create_entry_v2(user, None, params=request.data)
+        job = Job.new_create_entry_v2(user, None, params=data)
         job.run()
 
         return Response(status=status.HTTP_202_ACCEPTED)
@@ -385,7 +391,9 @@ class EntityHistoryAPI(viewsets.ReadOnlyModelViewSet[History]):
         entity_id = self.kwargs.get("entity_id")
         if entity_id is None:
             raise Http404
-        entity = Entity.objects.get(id=entity_id)
+        entity = Entity.objects.filter(id=entity_id).first()
+        if entity is None:
+            raise Http404
 
         attrs = entity.attrs.all()
 
@@ -583,7 +591,10 @@ class EntityAttrNameAPI(generics.GenericAPIView[EntityAttr]):
     serializer_class = EntityAttrNameSerializer  # type: ignore[assignment]
 
     def get_queryset(self) -> list[dict[str, int | str]]:  # type: ignore[override]
-        entity_ids = list(filter(None, self.request.query_params.get("entity_ids", "").split(",")))
+        raw_entity_ids = self.request.query_params.get("entity_ids", "").split(",")
+        entity_ids = [x.strip() for x in raw_entity_ids if x.strip()]
+        if not all(x.isdecimal() for x in entity_ids):
+            raise ValidationError({"entity_ids": "must be comma-separated integers"})
         referral_attr = self.request.query_params.get("referral_attr")
 
         entity_attrs = EntityAttr.objects.filter(is_active=True)

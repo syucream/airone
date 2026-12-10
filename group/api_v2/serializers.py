@@ -4,6 +4,7 @@ from django.db.models import QuerySet
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
+from airone.lib.drf import ObjectNotExistsError
 from group.models import Group
 from job.models import Job, JobOperation
 from user.models import User
@@ -47,6 +48,13 @@ class GroupCreateUpdateSerializer(serializers.ModelSerializer[Group]):
     class Meta:
         model = Group
         fields = ["id", "name", "display_name", "parent_group", "members"]
+
+    def validate_members(self, members: list[int]) -> list[int]:
+        found = set(User.objects.filter(id__in=members).values_list("id", flat=True))
+        missing = sorted(set(members) - found)
+        if missing:
+            raise ObjectNotExistsError("Invalid member id(s) %s were specified" % missing)
+        return members
 
     def create(self, validated_data: dict[str, Any]) -> Group:
         parent_group = validated_data.get("parent_group")

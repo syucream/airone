@@ -684,6 +684,21 @@ class ViewTest(AironeViewTest):
         self.assertEqual(resp.json()["count"], 1)
         self.assertEqual(resp.json()["results"][0]["id"], self.entity.id)
 
+    def test_malformed_requests_are_client_errors(self):
+        # Inputs found by schema-driven fuzzing that used to answer 500.
+        resp = self.client.get("/entity/api/v2/?is_toplevel=null")
+        self.assertEqual(resp.status_code, 400)
+
+        resp = self.client.get("/entity/api/v2/attrs?entity_ids=%s,x" % self.entity.id)
+        self.assertEqual(resp.status_code, 400)
+
+        resp = self.client.get("/entity/api/v2/%s/histories/" % (self.entity.id + 9999))
+        self.assertEqual(resp.status_code, 404)
+
+        # form-encoded request data is immutable; it must not crash the view
+        resp = self.client.post("/entity/api/v2/%s/entries/" % self.entity.id, {"name": ""})
+        self.assertEqual(resp.status_code, 400)
+
     def test_list_entity_with_deleted_entity(self):
         self.entity.delete()
 
