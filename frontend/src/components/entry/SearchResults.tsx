@@ -40,6 +40,7 @@ import {
 import { useTranslation } from "hooks/useTranslation";
 import { entryDetailsPath, entryEditPath } from "routes/Routes";
 import { AdvancedSerarchResultListParam } from "services/Constants";
+import { ServerContext } from "services/ServerContext";
 import {
   AttrsFilter,
   ENTRY_NAME_SORT_TARGET,
@@ -123,6 +124,17 @@ export const SearchResults: FC<Props> = ({
   entityAttrs = [],
 }) => {
   const { t } = useTranslation();
+  const bulkReadonlyEntityIds =
+    ServerContext.getInstance()?.bulkReadonlyEntityIds;
+  const bulkEditableModelIds = entityIds.filter(
+    (id) => !bulkReadonlyEntityIds?.has(id),
+  );
+  const hideBulkSelection =
+    isReadonly || (entityIds.length > 0 && bulkEditableModelIds.length === 0);
+  const visibleBulkEntryIds = results.values
+    .filter(({ entity }) => !bulkReadonlyEntityIds?.has(entity.id))
+    .map(({ entry }) => entry.id);
+
   // attrTypes are sourced from entityAttrs (the EntityAttr definitions),
   // which always include freshly-added attributes regardless of whether any
   // Entry/ES document references them yet. Falling back to results.values[0]
@@ -214,14 +226,13 @@ export const SearchResults: FC<Props> = ({
   };
 
   const handleChangeAllBulkOperationEntryIds = (checked: boolean) => {
-    const visibleIds = results.values.map((value) => value.entry.id);
     if (checked) {
       setBulkOperationEntryIds([
-        ...new Set([...bulkOperationEntryIds, ...visibleIds]),
+        ...new Set([...bulkOperationEntryIds, ...visibleBulkEntryIds]),
       ]);
     } else {
       setBulkOperationEntryIds(
-        bulkOperationEntryIds.filter((id) => !visibleIds.includes(id)),
+        bulkOperationEntryIds.filter((id) => !visibleBulkEntryIds.includes(id)),
       );
     }
   };
@@ -244,23 +255,27 @@ export const SearchResults: FC<Props> = ({
               defaultAttrsFilter={defaultAttrsFilter}
               defaultSort={defaultSort}
               entityIds={entityIds}
+              bulkEditableModelIds={bulkEditableModelIds}
               searchAllEntities={searchAllEntities}
               joinAttrs={joinAttrs}
               handleChangeAllBulkOperationEntryIds={
                 handleChangeAllBulkOperationEntryIds
               }
-              isReadonly={isReadonly}
+              isReadonly={hideBulkSelection}
+              canSelectVisibleEntries={
+                results.values.length === 0 || visibleBulkEntryIds.length > 0
+              }
               isNarrowDown={isNarrowDown}
               omitHeadline={omitHeadline}
               totalCount={results.count}
               matchedCount={results.totalCount}
               allVisibleSelected={
-                results.values.length > 0 &&
-                results.values.every((value) =>
-                  bulkOperationEntryIds.includes(value.entry.id),
+                visibleBulkEntryIds.length > 0 &&
+                visibleBulkEntryIds.every((id) =>
+                  bulkOperationEntryIds.includes(id),
                 )
               }
-              selectedEntries={
+              selectedEntries={(
                 selectedEntries ??
                 results.values
                   .filter((result) =>
@@ -271,13 +286,13 @@ export const SearchResults: FC<Props> = ({
                     name: result.entry.name,
                     modelId: result.entity.id,
                   }))
-              }
+              ).filter(({ modelId }) => !bulkReadonlyEntityIds?.has(modelId))}
             />
             <TableBody ref={bodyRef}>
               {results.values?.map((result) => (
                 <StyledTableRow key={result.entry.id}>
                   {/* Bulk operation checkbox would be invisible when Readonly mode is true */}
-                  {!isReadonly && (
+                  {!hideBulkSelection && (
                     <TableCell sx={{ padding: 0 }}>
                       <Checkbox
                         inputProps={{
@@ -288,6 +303,7 @@ export const SearchResults: FC<Props> = ({
                             },
                           ),
                         }}
+                        disabled={bulkReadonlyEntityIds?.has(result.entity.id)}
                         checked={bulkOperationEntryIds.includes(
                           result.entry.id,
                         )}
