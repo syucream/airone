@@ -1587,8 +1587,12 @@ class EntryAliasAPI(viewsets.ModelViewSet[AliasEntry]):
 
     def bulk_create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         # refuse input that has duplicated name
-        bulk_data = cast("list[dict[str, Any]]", request.data)
-        counter = Counter([x["name"] for x in bulk_data])
+        payload: Any = request.data
+        if not isinstance(payload, list) or not all(isinstance(x, dict) for x in payload):
+            raise IncorrectTypeError("a list of alias objects is required")
+        bulk_data = cast("list[dict[str, Any]]", payload)
+        # Items without a string name are reported by the serializer below.
+        counter = Counter([x["name"] for x in bulk_data if isinstance(x.get("name"), str)])
         if any([c > 1 for c in counter.values()]):
             raise DuplicatedObjectExistsError(
                 "Duplicated names(%s) were specified"

@@ -152,6 +152,24 @@ class APITest(AironeViewTest):
             sorted(["HOGE", "FUGA", "PUYO"]),
         )
 
+    def test_create_bulk_with_invalid_payload(self):
+        model = self.create_entity(self.user, "Department")
+        item = self.add_entry(self.user, "Dev", model)
+
+        # Anything but a list of objects is a client error, not a server one.
+        for payload in [
+            {"name": "HOGE", "entry": item.id},
+            ["HOGE"],
+            [{"entry": item.id}],
+            [{"name": [], "entry": item.id}],
+        ]:
+            resp = self.client.post(
+                "/entry/api/v2/alias/bulk/", json.dumps(payload), "application/json"
+            )
+            self.assertEqual(resp.status_code, 400, payload)
+
+        self.assertFalse(AliasEntry.objects.filter(entry=item).exists())
+
     def test_create_bulk_with_duplicated_name(self):
         model = self.create_entity(self.user, "Department")
         item = self.add_entry(self.user, "Dev", model)

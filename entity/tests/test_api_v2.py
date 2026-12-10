@@ -1266,6 +1266,29 @@ class ViewTest(AironeViewTest):
             {"attrs": attrs},
         )
 
+    def test_create_entity_with_webhook_id(self):
+        # A model being created has no webhooks yet, so an id cannot refer to
+        # one. This used to fail an assertion and answer 500.
+        params = {
+            "name": "hoge",
+            "webhooks": [{"id": 1, "url": "http://example.com"}],
+        }
+        resp = self.client.post("/entity/api/v2/", json.dumps(params), "application/json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(
+            resp.json(),
+            {
+                "webhooks": [
+                    {
+                        "id": [
+                            {"code": "AE-230000", "message": "Invalid id(1) object does not exist"}
+                        ]
+                    }
+                ]
+            },
+        )
+        self.assertFalse(Entity.objects.filter(name="hoge").exists())
+
     def test_create_entity_with_invalid_param_webhooks(self):
         params = {
             "name": "hoge",

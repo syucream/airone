@@ -1785,7 +1785,14 @@ class AdvancedSearchSerializer(serializers.Serializer[Any]):
 
     def validate_join_attrs(self, join_attrs: list[dict[str, str]]) -> list[dict[str, str]]:
         # Check whether target is included in attrs
-        attr_names = [x["name"] for x in self.initial_data["attrinfo"]]
+        # attrinfo is validated on its own; a missing or malformed one must not
+        # turn this check into a server error.
+        attrinfo = self.initial_data.get("attrinfo")
+        attr_names = [
+            x.get("name")
+            for x in (attrinfo if isinstance(attrinfo, list) else [])
+            if isinstance(x, dict)
+        ]
         for join_attr in join_attrs:
             if join_attr["name"] not in attr_names:
                 raise ValidationError("join_attr name is not included in attrs")

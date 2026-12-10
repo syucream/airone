@@ -243,8 +243,10 @@ class WebhookCreateUpdateSerializer(serializers.ModelSerializer[Webhook]):
         grandparent = get_bound_parent(parent) if parent is not None else None
         assert grandparent is not None
         entity = grandparent.instance
-        assert isinstance(entity, Entity)
-        if id is not None and not entity.webhooks.filter(id=id).exists():
+        if id is None:
+            return id
+        # A model that is being created has no webhooks an id could refer to.
+        if not isinstance(entity, Entity) or not entity.webhooks.filter(id=id).exists():
             raise ObjectNotExistsError("Invalid id(%s) object does not exist" % id)
 
         return id

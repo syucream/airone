@@ -54,6 +54,21 @@ class ViewTest(BaseViewTest):
                 },
             )
 
+    def test_join_attrs_without_attrinfo(self):
+        # join_attrs is checked against attrinfo; leaving attrinfo out (or
+        # malformed) must be reported as a validation error, not a 500.
+        for attrinfo in [None, "ref", ["ref"]]:
+            params = {
+                "entities": [self.entity.id],
+                "join_attrs": [{"name": "ref", "attrinfo": [{"name": "val"}]}],
+            }
+            if attrinfo is not None:
+                params["attrinfo"] = attrinfo
+            resp = self.client.post(
+                "/entry/api/v2/advanced_search/", json.dumps(params), "application/json"
+            )
+            self.assertEqual(resp.status_code, 400, attrinfo)
+
     def test_join_attr_for_array_object(self):
         params = {
             "entities": [self.entity.id],
