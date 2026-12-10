@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, cast
 
@@ -88,6 +88,28 @@ if TYPE_CHECKING:
     from user.models import User
 
 logger = logging.getLogger(__name__)
+
+
+class EntryAliasPermission(BasePermission):
+    """Reserve/remove alias names only for users who can write the entry.
+
+    ``create`` and ``bulk_create`` never reach object permissions, so the
+    per-entry check for those actions lives in ``EntryAliasSerializer.validate``.
+    """
+
+    def has_permission(self, request: Request, view: Any) -> bool:
+        user = cast("User", request.user)
+        if view.action in ("create", "bulk_create"):
+            return not user.is_readonly
+
+        return True
+
+    def has_object_permission(self, request: Request, view: Any, obj: AliasEntry) -> bool:
+        user = cast("User", request.user)
+        if view.action == "destroy":
+            return not user.is_readonly and bool(user.has_permission(obj.entry, ACLType.Writable))
+
+        return bool(user.has_permission(obj.entry, ACLType.Readable))
 
 
 class EntryPermission(BasePermission):
@@ -759,8 +781,27 @@ class AdvancedSearchAPI(generics.GenericAPIView[Any]):
 
             return converted
 
+        readable_entity_ids = {entry.entity["id"] for entry in resp.ret_values if entry.is_readable}
+        attrs_by_entity: dict[int, dict[str, AdvancedSearchResultRecordAttr]] = defaultdict(dict)
+        if readable_entity_ids and (is_output_all or hint_attrs):
+            entity_attrs = EntityAttr.objects.filter(
+                parent_entity_id__in=readable_entity_ids, is_active=True
+            ).select_related("parent_entity")
+            if not is_output_all:
+                entity_attrs = entity_attrs.filter(name__in=[attr.name for attr in hint_attrs])
+
+            for attr in entity_attrs:
+                attrs_by_entity[attr.parent_entity_id][attr.name] = {
+                    "type": attr.type,
+                    "is_readable": user.has_permission(attr, ACLType.Readable),
+                    "value": None,
+                }
+
         for entry in resp.ret_values:
             entry.attrs = {name: convert_attr(attr) for name, attr in entry.attrs.items()}
+            if entry.is_readable:
+                for name, result_attr in attrs_by_entity.get(entry.entity["id"], {}).items():
+                    entry.attrs.setdefault(name, result_attr)
             entry.joined_attrs = {
                 name: {"values": [convert_attr(attr) for attr in attrs["values"]]}
                 for name, attrs in entry.joined_attrs.items()
@@ -1184,6 +1225,8 @@ class EntryBulkUpdateAPI(generics.UpdateAPIView[Any]):
         )
         if not model:
             return Response("There is no model that is specified by modelid.", status=400)
+        if model.bulk_operations_readonly:
+            raise PermissionDenied("Bulk updates are disabled for this model.")
 
         target_attr = model.attrs.filter(id=serializer.validated_data["value"]["id"]).first()
         if target_attr is None:
@@ -1492,12 +1535,14 @@ class EntryBulkDeleteAPI(generics.DestroyAPIView[Any]):
         user = cast("User", request.user)
         if not all([user.has_permission(e, ACLType.Writable) for e in entries]):
             raise PermissionDenied("deleting some entries is not allowed")
+        if entries.filter(schema_id__in=Entity.bulk_readonly_models().values("id")).exists():
+            raise PermissionDenied("Bulk deletion is disabled for one or more selected models.")
 
         # Run jobs that delete user specified Items
         first_entry = entries.first()
         target_model = first_entry.schema if first_entry else None
         for entry in entries:
-            job: Job = Job.new_delete_entry_v2(user, entry)
+            job: Job = Job.new_delete_entry_v2(user, entry, params={"is_bulk": True})
             job.run()
 
         # Run jobs that delete rest of Items of same Model
@@ -1528,7 +1573,7 @@ class EntryBulkDeleteAPI(generics.DestroyAPIView[Any]):
                 is_active=True,
             ).exclude(id__in=ids)
             for entry in entries:
-                another_job: Job = Job.new_delete_entry_v2(user, entry)
+                another_job: Job = Job.new_delete_entry_v2(user, entry, params={"is_bulk": True})
                 another_job.run()
 
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -1538,6 +1583,7 @@ class EntryAliasAPI(viewsets.ModelViewSet[AliasEntry]):
     pagination_class = LimitOffsetPagination
     serializer_class = EntryAliasSerializer
     queryset = AliasEntry.objects.filter(entry__is_active=True)
+    permission_classes = [IsAuthenticated & EntryAliasPermission]
 
     def bulk_create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         # refuse input that has duplicated name

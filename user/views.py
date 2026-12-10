@@ -116,6 +116,13 @@ def do_edit(request: HttpRequest, user_id: int, recv_data: dict[str, Any]) -> Ht
     except ObjectDoesNotExist:
         return HttpResponse("Target user is not found", status=404)
 
+    # Only the account owner or a superuser may touch this account. The
+    # token_lifetime handling below used to run before the is_superuser gate,
+    # which let anyone change another user's token policy (0 means never
+    # expires).
+    if not (access_user.is_superuser or access_user.id == target_user.id):
+        return HttpResponse("You don't have permission to access this object", status=400)
+
     # The case token_lifetime prameter is specified to update
     if "token_lifetime" in recv_data:
         # Validate specified token_lifetime
@@ -353,6 +360,19 @@ class PasswordResetDone(auth_views.PasswordResetDoneView):
 class PasswordResetConfirm(auth_views.PasswordResetConfirmView):
     success_url = reverse_lazy("user:password_reset_complete")
     template_name = "password_reset_confirm.html"
+
+    def get_user(self, uidb64: str) -> User | None:
+        user = super().get_user(uidb64)
+        if user is None:
+            return None
+
+        # The token alone is not enough: an inactive account or one without a
+        # local password must not be resettable here, regardless of how
+        # SECRET_KEY is configured.
+        if not user.can_reset_password:
+            return None
+
+        return user
 
 
 class PasswordResetComplete(auth_views.PasswordResetCompleteView):

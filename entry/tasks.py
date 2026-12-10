@@ -64,6 +64,7 @@ from job.params import (
     BulkEditRollbackSkip,
     CopyEntryParams,
     CreateEntryV2Params,
+    DeleteEntryV2Params,
     DoCopyEntryParams,
     EmptyParams,
     EntryV2Params,
@@ -968,6 +969,8 @@ def _csv_export_v2(
     values: list[AdvancedSearchResultRecord],
     recv_data: dict[str, Any],
     has_referral: bool,
+    *,
+    split_array_values: bool = True,
 ) -> io.StringIO | None:
     """CSV export for v2. No Entity column; adds sub-attribute columns from join_attrs."""
     output = io.StringIO(newline="")
@@ -975,9 +978,22 @@ def _csv_export_v2(
     writer = csv.writer(output, lineterminator="\n")
 
     join_attrs = recv_data.get("join_attrs", [])
-    join_attr_col_names = [attr["name"] for jattr in join_attrs for attr in jattr["attrinfo"]]
+    join_attr_columns = [
+        (f"{jattr['name']}.{attr['name']}", attr["name"])
+        for jattr in join_attrs
+        for attr in jattr["attrinfo"]
+    ]
+    columns = [("__entry_name__", "Name")]
+    columns.extend((attr["name"], attr["name"]) for attr in recv_data["attrinfo"])
+    columns.extend(join_attr_columns)
+    requested_order = recv_data.get("column_order")
+    if requested_order:
+        column_by_key = dict(columns)
+        ordered_keys = list(dict.fromkeys(key for key in requested_order if key in column_by_key))
+        ordered_keys.extend(key for key, _ in columns if key not in ordered_keys)
+        columns = [(key, column_by_key[key]) for key in ordered_keys]
 
-    writer.writerow(["Name"] + [x["name"] for x in recv_data["attrinfo"]] + join_attr_col_names)
+    writer.writerow([label for _, label in columns])
 
     def _format_value(value: AdvancedSearchResultRecordAttr) -> str:
         if not value or "value" not in value or value["value"] is None:
@@ -1030,26 +1046,25 @@ def _csv_export_v2(
                 return "\n".join(natsorted(items))
         return ""
 
-    attr_names = [attr["name"] for attr in recv_data["attrinfo"]] + [
-        f"{join_attr['name']}.{attr['name']}"
-        for join_attr in join_attrs
-        for attr in join_attr["attrinfo"]
-    ]
-    for index, entry_info in enumerate(iter_csv_records(values, attr_names)):
+    # Keep each joined item's array values together in its CSV cell.
+    source_attr_names = [attr["name"] for attr in recv_data["attrinfo"]]
+    records = iter_csv_records(values, source_attr_names) if split_array_values else iter(values)
+    for index, entry_info in enumerate(records):
         if index % Job.STATUS_CHECK_FREQUENCY == 0 and job.is_canceled():
             return None
 
-        line_data = [entry_info.entry["name"]]
-
-        for attrinfo in recv_data["attrinfo"]:
-            value = entry_info.attrs.get(attrinfo["name"])
+        line_data = []
+        for column_key, _ in columns:
+            if column_key == "__entry_name__":
+                line_data.append(entry_info.entry["name"])
+                continue
+            joined = entry_info.joined_attrs.get(column_key)
+            if joined is not None:
+                cell_values = map(_format_value, joined["values"])
+                line_data.append("\n".join(filter(None, cell_values)))
+                continue
+            value = entry_info.attrs.get(column_key)
             line_data.append(_format_value(value) if value else "")
-
-        for jattr in join_attrs:
-            for attr in jattr["attrinfo"]:
-                col_key = f"{jattr['name']}.{attr['name']}"
-                value = entry_info.attrs.get(col_key)
-                line_data.append(_format_value(value) if value else "")
 
         writer.writerow(line_data)
 
@@ -1108,13 +1123,17 @@ def export_search_result_v2(self: Any, job: Job) -> tuple[JobStatus, str, ACLBas
         include_referrals=params.get("include_referrals", []),
     )
 
+    is_csv = params["export_style"] == "csv"
+    split_array_values = params.get("split_array_values", True)
+
     # Apply join_attrs in the same way as AdvancedSearchAPI.post() in views.py
     join_attr_objects = AdvancedSearchJoinAttrInfoList.model_validate(join_attrs).root
     resp = AdvancedSearchService.apply_join_attrs(
         user,
         resp,
         join_attr_objects,
-        pair_array_values=params["export_style"] == "csv",
+        expand_arrays=not is_csv or split_array_values,
+        pair_array_values=is_csv and split_array_values,
     )
 
     output: io.StringIO | None = None
@@ -1124,10 +1143,10 @@ def export_search_result_v2(self: Any, job: Job) -> tuple[JobStatus, str, ACLBas
         case "csv":
             # Use v2 format (no Entity column, with sub-attribute columns)
             # when join_attrs is specified.
-            if join_attrs:
-                output = _csv_export_v2(job, resp.ret_values, params, has_referral)
-            else:
-                output = _csv_export(job, resp.ret_values, params, has_referral)
+            export_csv = _csv_export_v2 if join_attrs else _csv_export
+            output = export_csv(
+                job, resp.ret_values, params, has_referral, split_array_values=split_array_values
+            )
 
     if output:
         job.set_cache(output.getvalue())
@@ -1259,13 +1278,18 @@ def edit_entry_v2(self: Task[Any, Any], job: Job) -> JobStatus:
 @register_job_task(JobOperation.DELETE_ENTRY_V2)
 @app.task(bind=True)
 @may_schedule_until_job_is_ready
-def delete_entry_v2(self: Task[Any, Any], job: Job) -> JobStatus:
-    job.get_typed_params(EmptyParams)
+def delete_entry_v2(self: Task[Any, Any], job: Job) -> JobStatus | tuple[JobStatus, str, None]:
+    params = job.get_typed_params(DeleteEntryV2Params)
     if job.target is None:
         return JobStatus.ERROR
-    entry: Entry | None = Entry.objects.filter(id=job.target.id, is_active=True).first()
+    entry: Entry | None = (
+        Entry.objects.select_related("schema").filter(id=job.target.id, is_active=True).first()
+    )
     if not entry:
         return JobStatus.ERROR
+
+    if params.is_bulk and entry.schema.bulk_operations_readonly:
+        return JobStatus.ERROR, "Bulk deletion is disabled for this model.", None
 
     # register operation History for deleting entry
     job.user.seth_entry_del(entry)
@@ -1294,11 +1318,15 @@ def bulk_update_entries(
     params = job.get_typed_params(BulkEditParams)
     job_params = params.model_dump(mode="json", by_alias=True, exclude_unset=True)
 
-    target_attr = EntityAttr.objects.filter(
-        id=job_params["value"]["id"], parent_entity_id=job_params["modelid"]
-    ).first()
+    target_attr = (
+        EntityAttr.objects.select_related("parent_entity")
+        .filter(id=job_params["value"]["id"], parent_entity_id=job_params["modelid"])
+        .first()
+    )
     if target_attr is None:
         return JobStatus.ERROR, "The attribute does not belong to the specified model.", None
+    if target_attr.parent_entity.bulk_operations_readonly:
+        return JobStatus.ERROR, "Bulk updates are disabled for this model.", None
 
     # Selected items are constrained to the user's searchable items in this model.
     # Without an explicit selection, retain the existing filter-based bulk edit.

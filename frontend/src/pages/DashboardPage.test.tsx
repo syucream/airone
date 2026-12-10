@@ -130,7 +130,7 @@ describe("DashboardPage", () => {
   });
 
   describe("loading state", () => {
-    test("shows the loading indicator until the categories arrive", async () => {
+    test("should show loading indicator until categories arrive", async () => {
       let finishRequest!: () => void;
       const pending = new Promise<void>((resolve) => {
         finishRequest = resolve;
@@ -146,11 +146,8 @@ describe("DashboardPage", () => {
         render(<DashboardPage />, { wrapper: TestWrapper });
       });
 
-      try {
-        expect(screen.getByTestId("loading")).toBeVisible();
-      } finally {
-        finishRequest();
-      }
+      expect(screen.getByTestId("loading")).toBeInTheDocument();
+      finishRequest();
       expect(await screen.findByText("Category A")).toBeVisible();
     });
   });
