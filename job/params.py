@@ -281,6 +281,7 @@ class EntityAttrV2Params(JobParamsModel):
     type: int
     index: int | None = None
     is_mandatory: bool = False
+    is_unique: bool = False
     is_delete_in_chain: bool = False
     is_summarized: bool = False
     referral: list[int] = Field(default_factory=list)
@@ -327,6 +328,7 @@ class EditEntityAttrV2Params(JobParamsModel):
     type: int | None = None
     index: int | None = None
     is_mandatory: bool | None = None
+    is_unique: bool | None = None
     is_delete_in_chain: bool | None = None
     is_summarized: bool | None = None
     referral: list[int] | None = None

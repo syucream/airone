@@ -68,6 +68,7 @@ class EntityDetailAttribute(TypedDict):
     name: str
     type: int
     is_mandatory: bool
+    is_unique: bool
     is_delete_in_chain: bool
     is_summarized: bool
     is_writable: bool
@@ -109,6 +110,7 @@ class EntityAttrCreateRequest(BaseModel):
     name: str
     type: int
     is_mandatory: bool = False
+    is_unique: bool = False
     is_delete_in_chain: bool = False
     is_summarized: bool = False
     referral: list[int] = []
@@ -261,6 +263,37 @@ class WebhookCreateUpdateSerializer(serializers.ModelSerializer[Webhook]):
         return webhook
 
 
+def validate_unique_constraint(
+    attr_name: str | None,
+    attr_type: int | None,
+    is_unique: bool,
+    default_value: Any,
+    existing_attr: EntityAttr | None = None,
+) -> None:
+    """Validates the is_unique configuration of an attribute being created or updated."""
+    if not is_unique:
+        return
+
+    if attr_type not in EntityAttr.UNIQUE_VALUE_FIELDS:
+        raise ValidationError(
+            "The type of attribute '%s' does not support the unique constraint" % attr_name
+        )
+
+    # A default value would be given to every new Item, so it can never be unique.
+    if default_value not in (None, ""):
+        raise ValidationError("Unique attribute '%s' cannot have a default value" % attr_name)
+
+    # Refuse to enable the constraint while existing Items already violate it, so that
+    # an enabled constraint always means the current values are unique.
+    if existing_attr is not None and not existing_attr.is_unique:
+        duplicated = existing_attr.get_duplicated_values()
+        if duplicated:
+            raise ValidationError(
+                "The unique constraint of attribute '%s' cannot be enabled because some "
+                "items share the same value: %s" % (attr_name, ", ".join(duplicated))
+            )
+
+
 class EntityAttrCreateSerializer(serializers.ModelSerializer[EntityAttr]):
     created_user = serializers.HiddenField(default=drf.AironeUserDefault())
     name_prefix = serializers.CharField(
@@ -277,6 +310,7 @@ class EntityAttrCreateSerializer(serializers.ModelSerializer[EntityAttr]):
             "name",
             "type",
             "is_mandatory",
+            "is_unique",
             "referral",
             "index",
             "is_summarized",
@@ -422,6 +456,13 @@ class EntityAttrCreateSerializer(serializers.ModelSerializer[EntityAttr]):
         if name_order > 0 and attr.get("type") not in Entity.ITEM_NAME_SELECTABLE_TYPES:
             raise ValidationError("This attribute type is not supported for autoname configuration")
 
+        validate_unique_constraint(
+            attr.get("name"),
+            attr.get("type"),
+            attr.get("is_unique", False),
+            attr.get("default_value"),
+        )
+
         return attr
 
 
@@ -443,6 +484,7 @@ class EntityAttrUpdateSerializer(serializers.ModelSerializer[EntityAttr]):
             "name",
             "type",
             "is_mandatory",
+            "is_unique",
             "referral",
             "index",
             "is_summarized",
@@ -674,6 +716,16 @@ class EntityAttrUpdateSerializer(serializers.ModelSerializer[EntityAttr]):
                 )
             except ValueError as exc:
                 raise ValidationError(str(exc)) from exc
+
+        # An attribute that is being deleted needs no check
+        if not attr.get("is_deleted", False):
+            validate_unique_constraint(
+                attr.get("name", existing_attr.name if existing_attr else None),
+                attr_type,
+                attr.get("is_unique", existing_attr.is_unique if existing_attr else False),
+                effective_default_value,
+                existing_attr,
+            )
 
         return attr
 
@@ -1407,6 +1459,7 @@ class EntityDetailAttributeSerializer(serializers.Serializer[dict[str, Any]]):
     name = serializers.CharField()
     type = serializers.IntegerField()
     is_mandatory = serializers.BooleanField()
+    is_unique = serializers.BooleanField(required=False)
     is_delete_in_chain = serializers.BooleanField()
     is_summarized = serializers.BooleanField()
     is_writable = serializers.BooleanField()
@@ -1460,6 +1513,7 @@ class EntityDetailSerializer(EntityListSerializer):
                 "name": x.name,
                 "type": x.type,
                 "is_mandatory": x.is_mandatory,
+                "is_unique": x.is_unique,
                 "is_delete_in_chain": x.is_delete_in_chain,
                 "is_summarized": x.is_summarized,
                 "is_writable": user.has_permission(x, ACLType.Writable),

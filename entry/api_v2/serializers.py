@@ -610,10 +610,32 @@ class EntryBaseSerializer(serializers.ModelSerializer[Entry]):
             if not is_valid:
                 raise IncorrectTypeError("attrs id(%s) - %s" % (attr["id"], msg))
 
+            if entity_attr.is_unique:
+                self._validate_unique_value(entity_attr, attr["value"])
+
         # check custom validate
         if custom_view.is_custom("validate_entry", schema.name):
             custom_view.call_custom(
                 "validate_entry", schema.name, user, schema.name, name, attrs, self.instance
+            )
+
+    def _validate_unique_value(self, entity_attr: EntityAttr, value: Any) -> None:
+        exclude_entry_id: int | None = None
+        if isinstance(self.instance, Entry):
+            exclude_entry_id = self.instance.id
+
+            # Only a changed value is checked. Leaving a value as it is must not fail,
+            # even if it collides with a value written while the constraint was off.
+            attr = self.instance.attrs.filter(schema=entity_attr, is_active=True).first()
+            if attr is not None and not attr.is_updated(value):
+                return
+
+        if entity_attr.is_unique_value_used(value, exclude_entry_id=exclude_entry_id):
+            # Not DuplicatedObjectExistsError: the UI replaces the message of that code
+            # with a generic one, which would hide the attribute that failed.
+            raise InvalidValueError(
+                "attrs id(%s) - the value of '%s' must be unique, "
+                "but another item already has it" % (entity_attr.id, entity_attr.name)
             )
 
     def get_aliases(self, obj: Entry) -> QuerySet[AliasEntry]:

@@ -39,6 +39,12 @@ export interface EntityAttrCreate {
   isMandatory?: boolean;
   /**
    *
+   * @type {boolean}
+   * @memberof EntityAttrCreate
+   */
+  isUnique?: boolean;
+  /**
+   *
    * @type {Array<number>}
    * @memberof EntityAttrCreate
    */
@@ -132,6 +138,7 @@ export function EntityAttrCreateFromJSONTyped(
     type: json["type"],
     isMandatory:
       json["is_mandatory"] == null ? undefined : json["is_mandatory"],
+    isUnique: json["is_unique"] == null ? undefined : json["is_unique"],
     referral: json["referral"] == null ? undefined : json["referral"],
     index: json["index"] == null ? undefined : json["index"],
     isSummarized:
@@ -178,6 +185,7 @@ export function EntityAttrCreateToJSONTyped(
     name: value["name"],
     type: value["type"],
     is_mandatory: value["isMandatory"],
+    is_unique: value["isUnique"],
     referral: value["referral"],
     index: value["index"],
     is_summarized: value["isSummarized"],

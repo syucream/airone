@@ -54,6 +54,12 @@ export interface EntityDetailAttribute {
    * @type {boolean}
    * @memberof EntityDetailAttribute
    */
+  isUnique?: boolean;
+  /**
+   *
+   * @type {boolean}
+   * @memberof EntityDetailAttribute
+   */
   isDeleteInChain: boolean;
   /**
    *
@@ -185,6 +191,7 @@ export function EntityDetailAttributeFromJSONTyped(
     name: json["name"],
     type: json["type"],
     isMandatory: json["is_mandatory"],
+    isUnique: json["is_unique"] == null ? undefined : json["is_unique"],
     isDeleteInChain: json["is_delete_in_chain"],
     isSummarized: json["is_summarized"],
     isWritable: json["is_writable"],
@@ -231,6 +238,7 @@ export function EntityDetailAttributeToJSONTyped(
     name: value["name"],
     type: value["type"],
     is_mandatory: value["isMandatory"],
+    is_unique: value["isUnique"],
     is_delete_in_chain: value["isDeleteInChain"],
     is_summarized: value["isSummarized"],
     is_writable: value["isWritable"],

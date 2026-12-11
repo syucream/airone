@@ -1,9 +1,13 @@
 import math
 import uuid
+from collections import Counter
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Count, QuerySet
+from django.utils import timezone
 from simple_history.models import HistoricalRecords
 
 from acl.models import ACLBase
@@ -13,6 +17,7 @@ from category.models import Category
 from webhook.models import Webhook
 
 if TYPE_CHECKING:
+    from entry.models import AttributeValue
     from user.models import User
 
 
@@ -34,11 +39,26 @@ class EntityAttr(ACLBase):
         }
     )
 
+    # Attribute types whose values can be required to be unique among the Items of a Model.
+    # Each of them holds a single scalar per Item, so equality between values is well defined.
+    # This maps each type to the AttributeValue field that stores the value.
+    UNIQUE_VALUE_FIELDS: dict[int, str] = {
+        AttrType.STRING: "value",
+        AttrType.NUMBER: "value",
+        AttrType.DATE: "date",
+        AttrType.DATETIME: "datetime",
+        AttrType.OBJECT: "referral_id",
+    }
+
     # This parameter is needed to make a relationship to the corresponding Entity at importing
     parent_entity = models.ForeignKey("Entity", related_name="attrs", on_delete=models.DO_NOTHING)
 
     type = models.IntegerField()
     is_mandatory = models.BooleanField(default=False)
+    # When this is set, the v2 Item APIs (and what is built on their serializers, such as
+    # import v2 and trigger actions) refuse a non-empty value that another active Item of
+    # the parent Entity already has. Only types in UNIQUE_VALUE_FIELDS support it.
+    is_unique = models.BooleanField(default=False)
     referral = models.ManyToManyField(
         ACLBase, default=[], blank=True, related_name="referred_attr_base"
     )
@@ -289,6 +309,133 @@ class EntityAttr(ACLBase):
             )
 
         return in_use
+
+    def _normalize_unique_value(self, value: Any) -> Any:
+        """Converts an input value into the form stored in UNIQUE_VALUE_FIELDS[self.type].
+
+        Returns None when the value is empty (or cannot be interpreted); empty values
+        are never subject to the unique constraint, like NULL in a SQL UNIQUE index.
+        The value is expected to have passed the type validation already.
+        """
+        try:
+            match self.type:
+                case AttrType.STRING:
+                    return str(value) if value else None
+
+                case AttrType.NUMBER:
+                    if value is None or value == "" or isinstance(value, bool):
+                        return None
+                    number = float(value)
+                    # Attribute.add_value() stores numbers as str(float(value))
+                    return str(number) if math.isfinite(number) else None
+
+                case AttrType.DATE:
+                    if isinstance(value, datetime):
+                        return value.date()
+                    if isinstance(value, date):
+                        return value
+                    if isinstance(value, str) and value:
+                        return datetime.strptime(value, "%Y-%m-%d").date()
+
+                case AttrType.DATETIME:
+                    parsed: datetime | None = None
+                    if isinstance(value, datetime):
+                        parsed = value
+                    elif isinstance(value, str) and value:
+                        parsed = datetime.fromisoformat(value)
+                    if parsed is not None and timezone.is_naive(parsed):
+                        # Same interpretation as Django applies when saving a naive value
+                        parsed = timezone.make_aware(parsed)
+                    return parsed
+
+                case AttrType.OBJECT:
+                    if isinstance(value, ACLBase):
+                        return value.id
+                    if value and not isinstance(value, bool):
+                        return int(value)
+
+        except (TypeError, ValueError):
+            pass
+
+        return None
+
+    def _get_latest_unique_values(self) -> QuerySet["AttributeValue"]:
+        """Returns the latest values of this attribute among the active Items."""
+        from entry.models import AttributeValue
+
+        values = AttributeValue.objects.filter(
+            parent_attr__schema=self,
+            parent_attr__is_active=True,
+            parent_attr__parent_entry__is_active=True,
+            parent_attrv__isnull=True,
+            is_latest=True,
+        )
+        if self.type == AttrType.OBJECT:
+            # A reference to a deleted Item is shown as empty, so it is not a value
+            values = values.filter(referral__is_active=True)
+        return values
+
+    def is_unique_value_used(self, value: Any, exclude_entry_id: int | None = None) -> bool:
+        """Returns whether another active Item of the parent Entity already has the value.
+
+        This works regardless of is_unique so that callers decide when to enforce it.
+        """
+        field = self.UNIQUE_VALUE_FIELDS.get(self.type)
+        normalized = self._normalize_unique_value(value)
+        if field is None or normalized is None:
+            return False
+
+        values = self._get_latest_unique_values().filter(**{field: normalized})
+        if exclude_entry_id is not None:
+            values = values.exclude(parent_attr__parent_entry_id=exclude_entry_id)
+
+        if field == "value":
+            # The DB collation may compare text case-insensitively, while the unique
+            # constraint compares exactly. Use the DB only to narrow the candidates.
+            return any(v == normalized for v in values.values_list("value", flat=True))
+
+        return values.exists()
+
+    def get_duplicated_values(self, limit: int = 5) -> list[str]:
+        """Returns up to `limit` values that more than one active Item currently shares.
+
+        This is used to refuse enabling is_unique on an attribute whose data already
+        violates it. Values are returned as display strings.
+        """
+        field = self.UNIQUE_VALUE_FIELDS.get(self.type)
+        if field is None:
+            return []
+
+        values = self._get_latest_unique_values().filter(**{f"{field}__isnull": False})
+        if field == "value":
+            values = values.exclude(value="")
+
+        candidates = (
+            values.values(field)
+            .annotate(count=Count("id"))
+            .filter(count__gt=1)
+            .order_by(field)
+            .values_list(field, flat=True)
+        )
+
+        duplicated: list[Any] = []
+        for candidate in candidates:
+            if field == "value":
+                # Confirm exact duplicates, see is_unique_value_used()
+                counts = Counter(values.filter(value=candidate).values_list("value", flat=True))
+                duplicated.extend(v for v, n in counts.items() if n > 1 and v not in duplicated)
+            else:
+                duplicated.append(candidate)
+            if len(duplicated) >= limit:
+                break
+        duplicated = duplicated[:limit]
+
+        if field == "referral_id":
+            names = dict(ACLBase.objects.filter(id__in=duplicated).values_list("id", "name"))
+            return [names.get(x, str(x)) for x in duplicated]
+        if field in ("date", "datetime"):
+            return [x.isoformat() for x in duplicated]
+        return [str(x) for x in duplicated]
 
 
 class Entity(ACLBase):
