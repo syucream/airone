@@ -60,6 +60,7 @@ export const toEntityFormValues = (entity: EntityDetail): Schema => ({
       | null
       | undefined,
     isSummarized: attr.isSummarized,
+    isUnique: attr.isUnique ?? false,
     nameOrder: attr.nameOrder?.toString() ?? "0",
     namePrefix: attr.namePrefix ?? "",
     namePostfix: attr.namePostfix ?? "",

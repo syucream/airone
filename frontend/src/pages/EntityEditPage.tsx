@@ -25,7 +25,10 @@ import {
   extractAPIException,
   isResponseError,
 } from "services/AironeAPIErrorUtil";
-import { BaseAttributeTypes } from "services/Constants";
+import {
+  BaseAttributeTypes,
+  UniqueSupportedAttributeTypes,
+} from "services/Constants";
 import { ServerContext } from "services/ServerContext";
 import { processAttrDefaultValue } from "services/entity/Edit";
 
@@ -106,6 +109,9 @@ export const EntityEditPage: FC = () => {
           type: attr.type,
           index: index,
           isMandatory: attr.isMandatory,
+          // The type of a new attribute may have been changed after checking it
+          isUnique:
+            attr.isUnique && UniqueSupportedAttributeTypes.has(attr.type),
           isDeleteInChain: attr.isDeleteInChain,
           isSummarized: attr.isSummarized,
           referral: attr.referral.map((r) => r.id),

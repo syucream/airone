@@ -71,6 +71,7 @@ export const entityMessages = defineMessages({
     "entity.form.deleteAttrAriaLabel": "{{index}} 番目の属性を削除",
     "entity.form.attrMenuAriaLabel": "{{index}} 番目の属性の詳細メニューを開く",
     "entity.form.mandatoryAriaLabel": "{{index}} 番目の属性を必須にする",
+    "entity.form.uniqueAriaLabel": "{{index}} 番目の属性の値を一意にする",
     "entity.form.deleteInChainAriaLabel":
       "{{index}} 番目の属性を関連削除に連動する",
 
@@ -90,6 +91,9 @@ export const entityMessages = defineMessages({
     "entity.form.aclMenuSubtitle": "属性の権限を設定",
     "entity.form.mandatoryMenuTitle": "必須設定",
     "entity.form.mandatoryMenuSubtitle": "属性値の設定を必須化",
+    "entity.form.uniqueMenuTitle": "一意制約",
+    "entity.form.uniqueMenuSubtitle": "同じ値を持つアイテムの登録を禁止",
+    "entity.form.uniqueMenuUnsupported": "この型では未サポート",
     "entity.form.deleteInChainMenuTitle": "関連削除",
     "entity.form.deleteInChainMenuSubtitle": "参照アイテムの削除に連動",
 
@@ -257,6 +261,7 @@ export const entityMessages = defineMessages({
     "entity.form.deleteAttrAriaLabel": "Delete attribute {{index}}",
     "entity.form.attrMenuAriaLabel": "Open detail menu of attribute {{index}}",
     "entity.form.mandatoryAriaLabel": "Make attribute {{index}} mandatory",
+    "entity.form.uniqueAriaLabel": "Make values of attribute {{index}} unique",
     "entity.form.deleteInChainAriaLabel":
       "Link attribute {{index}} to related deletion",
 
@@ -278,6 +283,9 @@ export const entityMessages = defineMessages({
     "entity.form.aclMenuSubtitle": "Set permissions for the attribute",
     "entity.form.mandatoryMenuTitle": "Required",
     "entity.form.mandatoryMenuSubtitle": "Require a value for this attribute",
+    "entity.form.uniqueMenuTitle": "Unique",
+    "entity.form.uniqueMenuSubtitle": "Forbid items that share the same value",
+    "entity.form.uniqueMenuUnsupported": "Not supported for this type",
     "entity.form.deleteInChainMenuTitle": "Cascade delete",
     "entity.form.deleteInChainMenuSubtitle":
       "Delete when the referenced entry is deleted",

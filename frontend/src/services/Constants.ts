@@ -154,6 +154,16 @@ export const AttributeTypes: Record<
   },
 };
 
+// Attribute types that support the unique value constraint
+// (mirrors backend EntityAttr.UNIQUE_VALUE_FIELDS)
+export const UniqueSupportedAttributeTypes: ReadonlySet<number> = new Set([
+  AttributeTypes.string.type,
+  AttributeTypes.number.type,
+  AttributeTypes.date.type,
+  AttributeTypes.datetime.type,
+  AttributeTypes.object.type,
+]);
+
 export const EntryReferralList = {
   MAX_ROW_COUNT: 30,
 };

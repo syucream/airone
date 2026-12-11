@@ -132,6 +132,7 @@ describe("AttributesFields", () => {
           name: "date-attr",
           type: AttributeTypes.date.type,
           isMandatory: false,
+          isUnique: false,
           isDeleteInChain: false,
           isSummarized: false,
           isWritable: true,
@@ -154,6 +155,68 @@ describe("AttributesFields", () => {
     expect(screen.getByRole("button", { name: /自動命名/ })).not.toBeDisabled();
   });
 
+  const attrOf = (type: number, isUnique = false) => ({
+    name: "attr",
+    type,
+    isMandatory: false,
+    isUnique,
+    isDeleteInChain: false,
+    isSummarized: false,
+    isWritable: true,
+    referral: [],
+    note: "",
+    nameOrder: "0",
+    namePrefix: "",
+    namePostfix: "",
+    displayAttr: "",
+  });
+
+  const openAttrMenu = async () => {
+    await act(async () => {
+      screen
+        .getByRole("button", { name: "1 番目の属性の詳細メニューを開く" })
+        .click();
+    });
+  };
+
+  test("toggles the unique constraint of a supported attribute", async () => {
+    const { getValues } = renderFields({
+      ...defaultValues,
+      attrs: [attrOf(AttributeTypes.string.type)],
+    });
+    await openAttrMenu();
+
+    const checkbox = screen.getByRole("checkbox", {
+      name: "1 番目の属性の値を一意にする",
+    });
+    expect(checkbox).not.toBeDisabled();
+    expect(checkbox).not.toBeChecked();
+    expect(
+      screen.getByText("同じ値を持つアイテムの登録を禁止"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(checkbox);
+    });
+    expect(checkbox).toBeChecked();
+    expect(getValues("attrs.0.isUnique")).toBe(true);
+  });
+
+  test("disables the unique constraint of an unsupported attribute", async () => {
+    renderFields({
+      ...defaultValues,
+      attrs: [attrOf(AttributeTypes.array_string.type, true)],
+    });
+    await openAttrMenu();
+
+    const checkbox = screen.getByRole("checkbox", {
+      name: "1 番目の属性の値を一意にする",
+    });
+    expect(checkbox).toBeDisabled();
+    expect(checkbox).not.toBeChecked();
+    expect(screen.getByText("この型では未サポート")).toBeInTheDocument();
+  });
+
   test("disables the drag handle for a non-writable attribute", () => {
     renderFields({
       ...defaultValues,
@@ -162,6 +225,7 @@ describe("AttributesFields", () => {
           name: "readonly-attr",
           type: AttributeTypes.string.type,
           isMandatory: false,
+          isUnique: false,
           isDeleteInChain: false,
           isSummarized: false,
           isWritable: false,

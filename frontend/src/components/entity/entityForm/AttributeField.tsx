@@ -43,7 +43,11 @@ import { usePagodaSWR } from "hooks/usePagodaSWR";
 import { useTranslation } from "hooks/useTranslation";
 import { aironeApiClient } from "repository/AironeApiClient";
 import { aclPath } from "routes/Routes";
-import { AttributeTypeKey, AttributeTypes } from "services/Constants";
+import {
+  AttributeTypeKey,
+  AttributeTypes,
+  UniqueSupportedAttributeTypes,
+} from "services/Constants";
 import { fuzzyMatch } from "services/StringUtil";
 
 const StyledBox = styled(Box)(({ theme }) => ({
@@ -156,6 +160,7 @@ export const AttributeField: FC<Props> = ({
   const isObjectLikeType = ((attrType ?? 0) & AttributeTypes.object.type) > 0;
   const isSelectLikeType = ((attrType ?? 0) & AttributeTypes.select.type) > 0;
   const isAutoNameSupported = AUTONAME_SELECTABLE_TYPES.includes(attrType ?? 0);
+  const isUniqueSupported = UniqueSupportedAttributeTypes.has(attrType ?? 0);
 
   // Watch selected referral entities so display_attr candidates can be
   // narrowed to the attrs those entities actually declare.
@@ -548,6 +553,38 @@ export const AttributeField: FC<Props> = ({
               <ListItemText
                 primary={t("entity.form.mandatoryMenuTitle")}
                 secondary={t("entity.form.mandatoryMenuSubtitle")}
+              />
+            </ListItem>
+
+            {/* Forbid Items that share the same value of this Attribute */}
+            <ListItem>
+              <ListItemIcon>
+                <Controller
+                  name={`attrs.${index}.isUnique`}
+                  control={control}
+                  defaultValue={false}
+                  render={({ field }) => (
+                    <Checkbox
+                      id="unique"
+                      inputProps={{
+                        "aria-label": t("entity.form.uniqueAriaLabel", {
+                          index: index + 1,
+                        }),
+                      }}
+                      disabled={!isWritable || !isUniqueSupported}
+                      checked={isUniqueSupported && (field.value ?? false)}
+                      onChange={(e) => field.onChange(e.target.checked)}
+                    />
+                  )}
+                />
+              </ListItemIcon>
+              <ListItemText
+                primary={t("entity.form.uniqueMenuTitle")}
+                secondary={
+                  isUniqueSupported
+                    ? t("entity.form.uniqueMenuSubtitle")
+                    : t("entity.form.uniqueMenuUnsupported")
+                }
               />
             </ListItem>
 

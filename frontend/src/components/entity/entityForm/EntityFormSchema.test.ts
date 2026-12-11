@@ -63,6 +63,7 @@ describe("schema", () => {
         name: "attr1",
         type: AttributeTypes.string.type,
         isMandatory: false,
+        isUnique: false,
         isDeleteInChain: false,
         isSummarized: false,
         isWritable: true,
@@ -226,6 +227,7 @@ describe("schema", () => {
       // name: "attr1", // name will be set per test case
       type: AttributeTypes.string.type,
       isMandatory: false,
+      isUnique: false,
       isDeleteInChain: false,
       isSummarized: false,
       isWritable: true,

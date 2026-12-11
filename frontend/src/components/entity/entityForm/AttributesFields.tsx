@@ -197,6 +197,7 @@ export const AttributesFields: FC<Props> = ({
     name: "",
     type: AttributeTypes.string.type,
     isMandatory: false,
+    isUnique: false,
     isDeleteInChain: false,
     isSummarized: false,
     isWritable: true,

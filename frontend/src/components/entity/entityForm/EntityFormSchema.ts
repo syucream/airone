@@ -109,6 +109,7 @@ export const schema = z.object({
             .default(""),
           type: z.number(),
           isMandatory: z.boolean().default(false),
+          isUnique: z.boolean().default(false),
           isDeleteInChain: z.boolean().default(false),
           isSummarized: z.boolean().default(false),
           isWritable: z.boolean().default(true),
