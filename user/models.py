@@ -115,6 +115,30 @@ class User(AbstractUser):
             and self.has_usable_password()
         )
 
+    def set_password(self, raw_password: str | None) -> None:
+        """Never store an empty password, whatever the authentication type or caller.
+
+        Forms and serializers already require a value, but this keeps a new code path
+        from storing a password that anyone could log in with. An empty value is stored
+        as an unusable password, like None. It is not an error, because ModelBackend
+        calls set_password() with the submitted password on a throwaway user when the
+        username does not exist (to even out timing).
+        """
+        if raw_password == "":
+            raw_password = None
+        super().set_password(raw_password)
+
+    def check_password(self, raw_password: str | None) -> bool:
+        """Never accept an empty password, even for a stored hash of one."""
+        if not raw_password:
+            return False
+        return super().check_password(raw_password)
+
+    async def acheck_password(self, raw_password: str | None) -> bool:
+        if not raw_password:
+            return False
+        return await super().acheck_password(raw_password)
+
     def belonging_groups(self, is_direct_belonging: bool = False) -> Iterable[Group]:
         """This returns groups that include hierarchical superior groups"""
 

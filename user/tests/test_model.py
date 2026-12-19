@@ -1,6 +1,8 @@
 from django.conf import settings
+from django.contrib.auth import authenticate
+from django.contrib.auth.hashers import make_password
 from django.db import connection
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from rest_framework.authtoken.models import Token
 from social_django.models import UserSocialAuth
@@ -22,6 +24,35 @@ class ModelTest(TestCase):
         self.user_social_auth = UserSocialAuth.objects.create(
             user=self.user, provider="saml", uid="external-user"
         )
+
+    def test_set_password_never_stores_empty_password(self):
+        # An empty value leaves no usable password, as None does.
+        self.user.set_password("")
+        self.user.save()
+        self.user.refresh_from_db()
+
+        self.assertFalse(self.user.has_usable_password())
+        self.assertFalse(self.user.check_password(""))
+        self.assertFalse(self.user.check_password("fuga"))
+
+    def test_check_password_refuses_empty_password(self):
+        # Even an account whose stored hash is of the empty string (written before
+        # set_password refused it) must not accept an empty password.
+        User.objects.filter(id=self.user.id).update(password=make_password(""))
+        self.user.refresh_from_db()
+
+        self.assertFalse(self.user.check_password(""))
+
+    @override_settings(AUTHENTICATION_BACKENDS=["django.contrib.auth.backends.ModelBackend"])
+    def test_model_backend_refuses_empty_password(self):
+        passwordless = User.objects.create(username="passwordless", email="p@example.com")
+        legacy = User.objects.create(
+            username="legacy", email="l@example.com", password=make_password("")
+        )
+
+        for username in [passwordless.username, legacy.username, "nonexistent"]:
+            self.assertIsNone(authenticate(username=username, password=""))
+        self.assertEqual(authenticate(username="ほげ", password="fuga"), self.user)
 
     def test_get_token(self):
         # if not have token

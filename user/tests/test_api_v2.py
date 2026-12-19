@@ -319,6 +319,15 @@ class ViewTest(AironeViewTest):
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.json()[0]["message"], "User with this username already exists")
 
+    def test_create_user_with_empty_password_is_rejected(self):
+        self.admin_login()
+
+        params = {"username": "nopass", "email": "nopass@example.com", "password": ""}
+        resp = self.client.post("/user/api/v2/", json.dumps(params), "application/json")
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(User.objects.filter(username="nopass").exists())
+
     def test_create_superuser_by_guest(self):
         self.guest_login()
 

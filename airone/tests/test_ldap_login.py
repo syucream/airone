@@ -3,6 +3,7 @@ from unittest import mock
 from ldap import LDAPError
 from ldap.ldapobject import LDAPObject
 
+from airone.auth.ldap import LDAPBackend
 from airone.lib.test import AironeTestCase
 from user.models import User
 
@@ -75,3 +76,22 @@ class ViewTest(AironeTestCase):
                 authenticate_type=User.AuthenticateType.AUTH_TYPE_LDAP,
             ).exists()
         )
+
+    @mock.patch("airone.auth.ldap.ldap.initialize")
+    def test_empty_password_never_reaches_the_directory(self, mock_ldap):
+        # A server that accepts unauthenticated binds reports a bind without a
+        # password as a success, so the backend must refuse it before binding.
+        mock_obj = mock.Mock(spec=LDAPObject)
+        mock_obj.simple_bind_s.return_value = 1
+        mock_ldap.return_value = mock_obj
+        User.objects.create(
+            username="ldap_user", authenticate_type=User.AuthenticateType.AUTH_TYPE_LDAP
+        )
+
+        self.assertIsNone(LDAPBackend().authenticate(None, username="ldap_user", password=""))
+        self.assertIsNone(LDAPBackend().authenticate(None, username="new_user", password=""))
+        self.assertFalse(LDAPBackend.is_authenticated("ldap_user", ""))
+        self.assertFalse(self.client.login(username="ldap_user", password=""))
+
+        mock_ldap.assert_not_called()
+        self.assertFalse(User.objects.filter(username="new_user").exists())

@@ -16,8 +16,10 @@ class LDAPBackend(object):
         username: Optional[str] = None,
         password: Optional[str] = None,
     ) -> Optional[User]:
-        # Return None if username or password is None
-        if username is None or password is None:
+        # Return None if username is None or password is None or empty. An empty password
+        # must never reach the directory: an LDAP simple bind with a DN and no password is
+        # an unauthenticated bind, which many servers report as a success.
+        if username is None or not password:
             return None
 
         # check authentication with local database at first.
@@ -73,6 +75,10 @@ class LDAPBackend(object):
 
     @classmethod
     def is_authenticated(cls, username: str, password: str) -> bool:
+        # See authenticate(): an empty password would be an unauthenticated bind.
+        if not password:
+            return False
+
         CONF_LDAP = settings.AUTH_CONFIG["LDAP"]
         try:
             o = ldap.initialize(CONF_LDAP["SERVER_ADDRESS"])
