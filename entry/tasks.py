@@ -762,7 +762,7 @@ def import_entries_v2(self: Task[Any, Any], job: Job) -> tuple[JobStatus, str, N
     err_msg: list[str] = []
     stale: list[str] = []
     denied: list[str] = []
-    baselines = EntryImportPreviewService.load_baselines(job)
+    baselines, refused = EntryImportPreviewService.load_baselines(job)
     for index, entry_data in enumerate(resolved_entries):
         job.text = "Now importing... (progress: [%5d/%5d])" % (index + 1, total_count)
         job.save(update_fields=["text"])
@@ -792,9 +792,12 @@ def import_entries_v2(self: Task[Any, Any], job: Job) -> tuple[JobStatus, str, N
             denied.append(entry_data["name"])
             continue
 
-        if entry and EntryImportPreviewService.is_stale(entry, entry_data, baselines):
-            # Someone changed this item after the preview was built, so the
-            # preview the user approved no longer describes what would happen.
+        if (index, entry_data["name"]) in refused or (
+            entry and EntryImportPreviewService.is_stale(entry, entry_data, baselines)
+        ):
+            # Someone changed this item (or who may write it) after the preview was
+            # built, so the preview the user approved no longer describes what
+            # would happen.
             stale.append(entry_data["name"])
             continue
 

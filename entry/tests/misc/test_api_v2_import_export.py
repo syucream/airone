@@ -955,6 +955,24 @@ class ViewTest(BaseViewTest):
         entry.refresh_from_db()
         self.assertEqual(entry.name, "protected-entry")
 
+    def test_import_does_not_create_an_item_for_a_row_the_preview_refused(self):
+        entry = self.add_entry(self.user, "protected-entry", self.entity)
+        self._restrict_entry_to_readable(entry)
+
+        other = self._create_user("other")
+        self.client.force_login(other)
+
+        # Once the protected item is gone, the row would match nothing.
+        job = self._import_from_preview(
+            self._rename_payload(entry, "protected-entry"), before_import=entry.delete
+        )
+
+        self.assertEqual(job.status, JobStatus.WARNING)
+        self.assertIn("Skipped stale Entry: [protected-entry]", job.text)
+        self.assertFalse(
+            Entry.objects.filter(name="protected-entry", schema=self.entity, is_active=True)
+        )
+
     def test_refused_row_does_not_block_another_row_of_the_same_name(self):
         entry = self.add_entry(self.user, "protected-entry", self.entity)
         self._restrict_entry_to_readable(entry)

@@ -817,8 +817,17 @@ class EntryImportPreviewService:
         return collector.payload()
 
     @classmethod
-    def load_baselines(kls, job: "Job") -> dict[str, dict[str, Any]] | None:
-        return _load_preview_baselines(job)
+    def load_baselines(
+        kls, job: "Job"
+    ) -> tuple[dict[str, dict[str, Any]] | None, set[tuple[int, str]]]:
+        """Return the baselines by name, and the (index, name) of the refused rows."""
+        rows = _load_preview_rows(job)
+        if rows is None:
+            return None, set()
+        return (
+            {row["name"]: row["baseline"] for row in rows if not row["baseline"].get("refused")},
+            {(row["index"], row["name"]) for row in rows if row["baseline"].get("refused")},
+        )
 
     @classmethod
     def is_stale(
@@ -926,14 +935,12 @@ def _preview_one_entry(
     # write. Stored values are not compared, as the user may not be allowed to
     # read them.
     if entry and not user.has_permission(entry, ACLType.Writable):
-        # The baseline names no Item, so that the import does not apply this row
-        # either if the user is granted write access after the preview.
         collector.add(
             kind="Item",
             name=name,
             action="skip",
             reason="permission_denied",
-            baseline={"entry_id": None, "values": {}},
+            baseline={"refused": True},
         )
         return
 
@@ -1085,8 +1092,8 @@ def _collect_attr_changes(
     return changes, denied
 
 
-def _load_preview_baselines(job: Job) -> dict[str, dict[str, Any]] | None:
-    """Read the values a preview recorded, when the import was started from one.
+def _load_preview_rows(job: Job) -> list[dict[str, Any]] | None:
+    """Read the rows a preview recorded, when the import was started from one.
 
     Without a preview job there is nothing to compare against and the import
     behaves exactly as it always has. The same is true row by row: a preview of
@@ -1108,16 +1115,7 @@ def _load_preview_baselines(job: Job) -> dict[str, dict[str, Any]] | None:
     except OSError:
         return None
 
-    baselines: dict[str, dict[str, Any]] = {}
-    for row in payload["rows"]:
-        if not row.get("baseline"):
-            continue
-        if row["action"] == "skip":
-            # A refused row must not hide the baseline of a row that does apply.
-            baselines.setdefault(row["name"], row["baseline"])
-        else:
-            baselines[row["name"]] = row["baseline"]
-    return baselines
+    return [row for row in payload["rows"] if row.get("baseline")]
 
 
 def _is_stale(
