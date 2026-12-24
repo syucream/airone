@@ -784,7 +784,8 @@ class AdvancedSearchAPI(generics.GenericAPIView[Any]):
 
             # "asNamedObject", "as_array_named_object" converts types
             if _get_typed_value(attr["type"]) == "as_named_object":
-                value = converted["value"]["as_named_object"]
+                # An unreadable attribute has no value to convert.
+                value = converted["value"]["as_named_object"] or {"": None}
                 converted["value"]["as_named_object"] = {
                     "name": list(value.keys())[0],
                     "object": list(value.values())[0],
