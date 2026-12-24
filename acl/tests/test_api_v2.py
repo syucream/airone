@@ -843,6 +843,7 @@ class ViewTest(AironeViewTest):
             AttrType.NAMED_OBJECT: {"name": "S3CRET", "id": ref_entry},
             AttrType.NAMED_OBJECT_BOOLEAN: {"name": "S3CRET", "id": ref_entry, "boolean": True},
             AttrType.ARRAY_STRING: ["S3CRET"],
+            AttrType.ARRAY_OBJECT: [ref_entry],
             AttrType.ARRAY_NAMED_OBJECT: [{"name": "S3CRET", "id": ref_entry}],
         }
         for attr_type, value in values.items():
@@ -866,5 +867,7 @@ class ViewTest(AironeViewTest):
 
                 self.client.force_login(guest)
                 [result] = self._search_secret(entity)
-                self.assertFalse(result["attrs"]["secret"]["is_readable"])
-                self.assertNotIn("S3CRET", json.dumps(result["attrs"]))
+                self.assertEqual(
+                    result["attrs"]["secret"],
+                    {"type": attr_type, "is_readable": False, "value": None},
+                )

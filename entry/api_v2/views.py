@@ -767,11 +767,16 @@ class AdvancedSearchAPI(generics.GenericAPIView[Any]):
                     return "as_select"
                 raise IncorrectTypeError(f"unexpected type: {type}")
 
+            # An attribute the user cannot read carries no value, and a placeholder
+            # would not fit the type that clients expect of each attribute type.
+            if "value" not in attr:
+                return {"is_readable": attr["is_readable"], "type": attr["type"], "value": None}
+
             converted: AdvancedSearchResultRecordAttr = {
                 "is_readable": attr["is_readable"],
                 "type": attr["type"],
                 "value": {
-                    _get_typed_value(attr["type"]): attr.get("value", ""),
+                    _get_typed_value(attr["type"]): attr["value"],
                 },
             }
 
@@ -784,8 +789,7 @@ class AdvancedSearchAPI(generics.GenericAPIView[Any]):
 
             # "asNamedObject", "as_array_named_object" converts types
             if _get_typed_value(attr["type"]) == "as_named_object":
-                # An unreadable attribute has no value to convert.
-                value = converted["value"]["as_named_object"] or {"": None}
+                value = converted["value"]["as_named_object"]
                 converted["value"]["as_named_object"] = {
                     "name": list(value.keys())[0],
                     "object": list(value.values())[0],
