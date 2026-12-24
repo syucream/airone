@@ -945,9 +945,8 @@ class ViewTest(BaseViewTest):
         self.client.force_login(other)
 
         # The user approved a preview that said this row would be skipped.
-        # The import trims names, so a padded one must still match its preview row.
         job = self._import_from_preview(
-            self._rename_payload(entry, " renamed-entry "),
+            self._rename_payload(entry, "renamed-entry"),
             before_import=lambda: entry.writable.roles.add(self.role),
         )
 

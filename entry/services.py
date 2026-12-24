@@ -1119,8 +1119,7 @@ def _load_preview_rows(job: Job) -> list[dict[str, Any]] | None:
     except OSError:
         return None
 
-    # The import receives names trimmed by its serializer, the preview does not.
-    return [dict(row, name=row["name"].strip()) for row in payload["rows"] if row.get("baseline")]
+    return [row for row in payload["rows"] if row.get("baseline")]
 
 
 def _is_stale(
