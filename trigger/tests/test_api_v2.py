@@ -846,6 +846,13 @@ class EntityPermissionTest(AironeViewTest):
         self.assertEqual(resp.status_code, 204)
         self.assertFalse(TriggerParent.objects.filter(id=self.trigger_parent.id).exists())
 
+    def test_delete_ignores_the_entity_id_filter_of_the_list(self):
+        self.entity.writable.roles.add(self.role)
+
+        resp = self.client.delete("/trigger/api/v2/%s?entity_id=invalid" % self.trigger_parent.id)
+        self.assertEqual(resp.status_code, 204)
+        self.assertFalse(TriggerParent.objects.filter(id=self.trigger_parent.id).exists())
+
     def test_list_returns_only_triggers_of_readable_entities(self):
         readable = self._create_private_entity("readable-book")
         readable.readable.roles.add(self.role)

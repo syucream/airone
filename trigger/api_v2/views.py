@@ -57,14 +57,14 @@ class TriggerAPI(viewsets.ModelViewSet[TriggerParent]):
             "entity__is_active": True,
         }
 
-        # add parameter to filter specified entity
-        filter_entity_id = self.request.query_params.get("entity_id")
-        if filter_entity_id:
-            filters["entity__id"] = filter_entity_id
-
-        # Narrow detail routes first so only the target trigger's Entity is checked below.
         if "pk" in self.kwargs:
+            # Narrow detail routes first so only the target trigger's Entity is checked below.
             filters["pk"] = self.kwargs["pk"]
+        else:
+            # add parameter to filter specified entity
+            filter_entity_id = self.request.query_params.get("entity_id")
+            if filter_entity_id:
+                filters["entity__id"] = filter_entity_id
 
         queryset = TriggerParent.objects.filter(**filters)
 
