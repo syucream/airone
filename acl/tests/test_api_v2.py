@@ -1,4 +1,5 @@
 import json
+from typing import Any
 from unittest import mock
 
 from django.db import connection
@@ -767,3 +768,42 @@ class ViewTest(AironeViewTest):
         resp = self.client.get("/acl/api/v2/acls/%s/history" % entry.id)
 
         self.assertEqual(resp.status_code, 403)
+
+    def _search_secret(self, entity: Entity) -> list[dict[str, Any]]:
+        resp = self.client.post(
+            "/entry/api/v2/advanced_search/",
+            json.dumps({"entities": [entity.id], "attrinfo": [{"name": "secret"}]}),
+            "application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        return resp.json()["values"]
+
+    def _make_private_via_api(self, on_attribute: bool) -> dict[str, Any]:
+        admin = self.admin_login()
+        entity = self.create_entity(
+            admin, "entity", attrs=[{"name": "secret", "type": AttrType.STRING}]
+        )
+        entry = self.add_entry(admin, "item", entity, values={"secret": "S3CRET"})
+        acl_obj = entry.attrs.get(schema__name="secret") if on_attribute else entry
+
+        resp = self.client.put(
+            "/acl/api/v2/acls/%s" % acl_obj.id,
+            json.dumps({"is_public": False, "default_permission": ACLType.Nothing.id}),
+            "application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+
+        self.guest_login()
+        [result] = self._search_secret(entity)
+        return result
+
+    def test_update_entry_acl_hides_it_from_advanced_search(self):
+        result = self._make_private_via_api(on_attribute=False)
+        self.assertFalse(result["is_readable"])
+        self.assertNotIn("S3CRET", json.dumps(result))
+
+    def test_update_attribute_acl_hides_it_from_advanced_search(self):
+        result = self._make_private_via_api(on_attribute=True)
+        self.assertTrue(result["is_readable"])
+        self.assertFalse(result["attrs"]["secret"]["is_readable"])
+        self.assertNotIn("S3CRET", json.dumps(result))

@@ -170,6 +170,7 @@ class ACLSerializer(serializers.ModelSerializer[ACLBase]):
 
     def update(self, instance: ACLBase, validated_data: dict[str, Any]) -> ACLBase:
         obj = instance.get_subclass_object()
+        flags_before = (obj.is_public, obj.default_permission)
         if "is_public" in validated_data and validated_data["is_public"] != obj.is_public:
             obj.is_public = validated_data["is_public"]
 
@@ -206,6 +207,16 @@ class ACLSerializer(serializers.ModelSerializer[ACLBase]):
 
             # update permissios for the target ACLBased object
             self._set_permission(role, instance, permissions, acl_type)
+
+        # Search documents carry an is_readable flag derived from is_public and
+        # default_permission of the Item and its Attributes, and advanced search
+        # trusts that flag without re-checking the ACL. Re-index the Item when
+        # those change, so the index does not keep exposing values the ACL now
+        # hides. Role settings are checked live and need no re-index.
+        if (obj.is_public, obj.default_permission) != flags_before:
+            item = obj.parent_entry if isinstance(obj, Attribute) else obj
+            if isinstance(item, Entry) and item.is_active:
+                item.register_es()
 
         return instance
 
