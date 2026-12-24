@@ -926,7 +926,15 @@ def _preview_one_entry(
     # write. Stored values are not compared, as the user may not be allowed to
     # read them.
     if entry and not user.has_permission(entry, ACLType.Writable):
-        collector.add(kind="Item", name=name, action="skip", reason="permission_denied")
+        # The baseline names no Item, so that the import does not apply this row
+        # either if the user is granted write access after the preview.
+        collector.add(
+            kind="Item",
+            name=name,
+            action="skip",
+            reason="permission_denied",
+            baseline={"entry_id": None, "values": {}},
+        )
         return
 
     # Run the very serializer the import runs, but stop before save(): validation
@@ -1100,7 +1108,16 @@ def _load_preview_baselines(job: Job) -> dict[str, dict[str, Any]] | None:
     except OSError:
         return None
 
-    return {row["name"]: row["baseline"] for row in payload["rows"] if row.get("baseline")}
+    baselines: dict[str, dict[str, Any]] = {}
+    for row in payload["rows"]:
+        if not row.get("baseline"):
+            continue
+        if row["action"] == "skip":
+            # A refused row must not hide the baseline of a row that does apply.
+            baselines.setdefault(row["name"], row["baseline"])
+        else:
+            baselines[row["name"]] = row["baseline"]
+    return baselines
 
 
 def _is_stale(

@@ -914,6 +914,67 @@ class ViewTest(BaseViewTest):
         self.assertEqual(row["action"], "skip")
         self.assertEqual(row["reason"], "permission_denied")
 
+    def _import_from_preview(self, payload, before_import):
+        with patch(
+            "entry.tasks.import_entries_preview_v2.delay",
+            Mock(side_effect=tasks.import_entries_preview_v2),
+        ):
+            resp = self.client.post("/entry/api/v2/import/preview/", payload, "application/yaml")
+        preview_job_id = resp.json()["result"]["jobs"][0]["job_id"]
+
+        before_import()
+
+        with patch(
+            "entry.tasks.import_entries_v2.delay", Mock(side_effect=tasks.import_entries_v2)
+        ):
+            resp = post_import(
+                self,
+                "/entry/api/v2/import/?force=true&preview_job_id=%d" % preview_job_id,
+                payload,
+                "application/yaml",
+            )
+        self.assertEqual(resp.status_code, 200)
+        return Job.objects.filter(operation=JobOperation.IMPORT_ENTRY_V2).last()
+
+    def test_import_leaves_alone_an_item_granted_after_the_preview_refused_it(self):
+        entry = self.add_entry(self.user, "protected-entry", self.entity)
+        self._restrict_entry_to_readable(entry)
+
+        other = self._create_user("other")
+        self.role.users.add(other)
+        self.client.force_login(other)
+
+        # The user approved a preview that said this row would be skipped.
+        job = self._import_from_preview(
+            self._rename_payload(entry, "renamed-entry"),
+            before_import=lambda: entry.writable.roles.add(self.role),
+        )
+
+        self.assertEqual(job.status, JobStatus.WARNING)
+        self.assertIn("Skipped stale Entry: [renamed-entry]", job.text)
+        entry.refresh_from_db()
+        self.assertEqual(entry.name, "protected-entry")
+
+    def test_refused_row_does_not_block_another_row_of_the_same_name(self):
+        entry = self.add_entry(self.user, "protected-entry", self.entity)
+        self._restrict_entry_to_readable(entry)
+        writable = self.add_entry(self.user, "shared", self.entity, values={"val": "before"})
+
+        other = self._create_user("other")
+        self.client.force_login(other)
+
+        applied = {"name": "shared", "attrs": [{"name": "val", "value": "after"}]}
+        refused = {"id": entry.id, "name": "shared", "attrs": []}
+        for value, rows in [("first", [applied, refused]), ("last", [refused, applied])]:
+            with self.subTest(applied=value):
+                applied["attrs"][0]["value"] = value
+                payload = yaml.dump([{"entity": self.entity.name, "entries": rows}])
+                job = self._import_from_preview(payload, before_import=lambda: None)
+
+                self.assertIn("Successfully imported: 1, Requested: 2", job.text)
+                self.assertIn("Skipped Entry without permission: [shared]", job.text)
+                self.assertEqual(writable.get_attrv("val").value, value)
+
     def test_import_preview_warns_about_references_it_cannot_resolve(self):
         payload = yaml.dump(
             [
