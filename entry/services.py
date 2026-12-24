@@ -1104,8 +1104,12 @@ def _load_preview_rows(job: Job) -> list[dict[str, Any]] | None:
     if not preview_job_id:
         return None
 
+    # A file for several models starts one import per model with the same preview id.
     preview_job = Job.objects.filter(
-        id=preview_job_id, user=job.user, operation=JobOperation.IMPORT_ENTRY_PREVIEW
+        id=preview_job_id,
+        user=job.user,
+        operation=JobOperation.IMPORT_ENTRY_PREVIEW,
+        target=job.target,
     ).first()
     if preview_job is None or preview_job.status != JobStatus.DONE:
         return None
@@ -1115,7 +1119,8 @@ def _load_preview_rows(job: Job) -> list[dict[str, Any]] | None:
     except OSError:
         return None
 
-    return [row for row in payload["rows"] if row.get("baseline")]
+    # The import receives names trimmed by its serializer, the preview does not.
+    return [dict(row, name=row["name"].strip()) for row in payload["rows"] if row.get("baseline")]
 
 
 def _is_stale(

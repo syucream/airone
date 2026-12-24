@@ -945,8 +945,9 @@ class ViewTest(BaseViewTest):
         self.client.force_login(other)
 
         # The user approved a preview that said this row would be skipped.
+        # The import trims names, so a padded one must still match its preview row.
         job = self._import_from_preview(
-            self._rename_payload(entry, "renamed-entry"),
+            self._rename_payload(entry, " renamed-entry "),
             before_import=lambda: entry.writable.roles.add(self.role),
         )
 
@@ -971,6 +972,30 @@ class ViewTest(BaseViewTest):
         self.assertIn("Skipped stale Entry: [protected-entry]", job.text)
         self.assertFalse(
             Entry.objects.filter(name="protected-entry", schema=self.entity, is_active=True)
+        )
+
+    def test_refused_row_does_not_affect_the_import_of_another_model(self):
+        entry = self.add_entry(self.user, "shared", self.entity)
+        self._restrict_entry_to_readable(entry)
+        self.create_entity(self.user, "other-model")
+
+        other = self._create_user("other")
+        self.client.force_login(other)
+
+        # The preview id of the first model is handed to the imports of both.
+        rows = [{"name": "shared", "attrs": []}]
+        self._import_from_preview(
+            yaml.dump(
+                [
+                    {"entity": self.entity.name, "entries": rows},
+                    {"entity": "other-model", "entries": rows},
+                ]
+            ),
+            before_import=lambda: None,
+        )
+
+        self.assertTrue(
+            Entry.objects.filter(name="shared", schema__name="other-model", is_active=True).exists()
         )
 
     def test_refused_row_does_not_block_another_row_of_the_same_name(self):
