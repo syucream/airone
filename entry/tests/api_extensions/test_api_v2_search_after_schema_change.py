@@ -335,3 +335,43 @@ class SearchAfterSchemaChangeTest(BaseViewTest):
                 match_attrs_by_schema=match_attrs_by_schema,
             )
             self.assertEqual(resp.ret_values[0].attrs["os"]["value"], "linux")
+
+    def test_simple_search_returns_current_names(self) -> None:
+        item1 = Entry.objects.get(name="item1", schema=self.model)
+        self._rename(self.model.attrs.get(name="os"), "platform")
+        self.model.name = "machine"
+        self.model.save(update_fields=["name"])
+        model = {"id": self.model.id, "name": "machine"}
+
+        for with_schema_id in (True, False):
+            with self.subTest(with_schema_id=with_schema_id):
+                if not with_schema_id:
+                    self._index_without_schema_id(self.model)
+
+                resp = self.client.get("/entry/api/v2/search/?query=item1")
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual([x["id"] for x in resp.json()], [item1.id])
+                self.assertLessEqual(model.items(), resp.json()[0]["schema"].items())
+
+                resp = self.client.get("/entry/api/v2/search/attribute_matches/?query=linux")
+                self.assertEqual(resp.status_code, 200)
+                results = {x["name"]: x for x in resp.json()["results"]}
+                self.assertLessEqual(model.items(), results["item1"]["schema"].items())
+                self.assertEqual(
+                    results["item1"]["matches"], [{"name": "platform", "value": "linux"}]
+                )
+
+    def test_attribute_matches_ignore_values_of_recreated_attribute(self) -> None:
+        self.model.attrs.get(name="os").delete()
+        attr = EntityAttr.objects.create(
+            name="os", type=AttrType.STRING, parent_entity=self.model, created_user=self.user
+        )
+        for item in Entry.objects.filter(schema=self.model):
+            item.add_attribute_from_base(attr, self.user)
+
+        resp = self.client.get("/entry/api/v2/search/attribute_matches/?query=linux")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            {x["name"]: x["matches"] for x in resp.json()["results"]},
+            {"item1": [], "item2": [], "item3": [{"name": "memo", "value": "linux"}]},
+        )

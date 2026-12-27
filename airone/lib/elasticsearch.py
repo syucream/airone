@@ -136,12 +136,19 @@ class EntryDocument(TypedDict):
     is_readable: bool
 
 
+class SimpleSearchMatch(TypedDict):
+    # Missing for documents that were indexed without the EntityAttr id
+    schema_id: NotRequired[int]
+    name: str
+    value: str
+
+
 class SimpleSearchResultRecord(TypedDict):
     id: str
     name: str
     schema: IdNameDocument
     attr: NotRequired[str]
-    matches: NotRequired[list[dict[str, str]]]
+    matches: NotRequired[list[SimpleSearchMatch]]
 
 
 class SimpleSearchResults(TypedDict):
@@ -184,6 +191,7 @@ class SimpleEntrySource(TypedDict):
 
 class NameOnlySource(TypedDict):
     name: str
+    schema_id: NotRequired[int]
 
 
 class InnerHitResult(TypedDict):
@@ -1075,7 +1083,11 @@ def _make_attr_query_for_simple(hint_string: str, include_matches: bool = False)
     inner_hits: dict[str, Any] = {"_source": [EntryIndexField.ATTR_NAME.value]}
     if include_matches:
         inner_hits = {
-            "_source": [EntryIndexField.ATTR_NAME.value, EntryIndexField.ATTR_VALUE.value],
+            "_source": [
+                EntryIndexField.ATTR_SCHEMA_ID.value,
+                EntryIndexField.ATTR_NAME.value,
+                EntryIndexField.ATTR_VALUE.value,
+            ],
             "size": 100,
         }
 
@@ -1704,15 +1716,16 @@ def make_search_results_for_simple(
             ret_value["attr"] = inner_hits[0]["_source"]["name"]
         if include_matches:
             # Values remain internal until the API checks the requesting user's ACL.
-            ret_value["matches"] = [
-                {
-                    "name": hit["_source"]["name"],
-                    "value": str(value)
-                    if (value := hit["_source"].get("value")) is not None
-                    else "",
+            ret_value["matches"] = []
+            for hit in inner_hits:
+                source = hit["_source"]
+                match: SimpleSearchMatch = {
+                    "name": source["name"],
+                    "value": str(value) if (value := source.get("value")) is not None else "",
                 }
-                for hit in inner_hits
-            ]
+                if "schema_id" in source:
+                    match["schema_id"] = source["schema_id"]
+                ret_value["matches"].append(match)
 
         result["ret_values"].append(ret_value)
 

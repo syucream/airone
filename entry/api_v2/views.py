@@ -36,6 +36,7 @@ from airone.lib.elasticsearch import (
     AttrHint,
     EntryHint,
     FilterKey,
+    SimpleSearchMatch,
 )
 from airone.lib.http import timestamped_filename
 from airone.lib.multidb import db_readonly
@@ -446,16 +447,21 @@ class searchAPI(viewsets.ReadOnlyModelViewSet[Any]):
             schema__is_active=True,
         ).select_related("schema")
         readable_schemas: dict[int, bool] = {}
-        readable_ids: set[int] = set()
+        readable_entries: dict[int, Entry] = {}
         for entry in entries:
             if entry.schema_id not in readable_schemas:
                 readable_schemas[entry.schema_id] = reader.has_permission(
                     entry.schema, ACLType.Readable
                 )
             if readable_schemas[entry.schema_id] and reader.has_permission(entry, ACLType.Readable):
-                readable_ids.add(entry.id)
+                readable_entries[entry.id] = entry
 
-        return [result for result in results["ret_values"] if int(result["id"]) in readable_ids]
+        # The model name in the index may be outdated, so return the current one.
+        return [
+            {**result, "schema": {"id": item.schema.id, "name": item.schema.name}}
+            for result in results["ret_values"]
+            if (item := readable_entries.get(int(result["id"]))) is not None
+        ]
 
 
 class EntryNetworkSearchAPI(generics.GenericAPIView[Any]):
@@ -508,14 +514,15 @@ class EntryNetworkSearchAPI(generics.GenericAPIView[Any]):
                 schema__is_active=True,
             ).select_related("schema")
         }
-        attrs = {
-            (attr.parent_entry_id, attr.schema.name): attr
-            for attr in Attribute.objects.filter(
-                parent_entry_id__in=entries,
-                is_active=True,
-                schema__is_active=True,
-            ).select_related("schema")
-        }
+        attrs_by_id: dict[tuple[int, int], Attribute] = {}
+        attrs_by_name: dict[tuple[int, str], Attribute] = {}
+        for attr in Attribute.objects.filter(
+            parent_entry_id__in=entries,
+            is_active=True,
+            schema__is_active=True,
+        ).select_related("schema"):
+            attrs_by_id[(attr.parent_entry_id, attr.schema_id)] = attr
+            attrs_by_name[(attr.parent_entry_id, attr.schema.name)] = attr
         readable_results = []
         for result in entries_to_check:
             entry = entries.get(int(result["id"]))
@@ -524,13 +531,22 @@ class EntryNetworkSearchAPI(generics.GenericAPIView[Any]):
                 and user.has_permission(entry, ACLType.Readable)
             ):
                 continue
-            result["matches"] = [
-                match
-                for match in result.get("matches", [])
-                if (attr := attrs.get((entry.id, match["name"]))) is not None
-                and user.has_permission(attr.schema, ACLType.Readable)
-                and user.has_permission(attr, ACLType.Readable)
-            ]
+            # Names in the index may be outdated, so return the current ones.
+            result["schema"] = {"id": entry.schema.id, "name": entry.schema.name}
+            matches: list[SimpleSearchMatch] = []
+            for match in result.get("matches", []):
+                matched_attr = (
+                    attrs_by_id.get((entry.id, match["schema_id"]))
+                    if "schema_id" in match
+                    else attrs_by_name.get((entry.id, match["name"]))
+                )
+                if (
+                    matched_attr is not None
+                    and user.has_permission(matched_attr.schema, ACLType.Readable)
+                    and user.has_permission(matched_attr, ACLType.Readable)
+                ):
+                    matches.append({"name": matched_attr.schema.name, "value": match["value"]})
+            result["matches"] = matches
             readable_results.append(result)
 
         response_data = {
