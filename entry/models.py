@@ -2632,6 +2632,7 @@ class Entry(ACLBase):
             is_recursive: bool = False,
         ) -> None:
             attrinfo: AttributeDocument = {
+                "schema_id": entity_attr.id,
                 "name": entity_attr.name,
                 "type": entity_attr.type,
                 "key": "",

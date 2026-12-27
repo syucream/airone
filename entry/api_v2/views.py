@@ -673,6 +673,7 @@ class AdvancedSearchAPI(generics.GenericAPIView[Any]):
                 sort_target_attrname=sort_target_attrname,
                 sort_order=sort_order,
                 sort_target_attr_type=sort_target_attr_type,
+                match_attrs_by_schema=True,
             )
             total_count = deepcopy(resp.ret_count)
             resp = AdvancedSearchService.apply_join_attrs(
@@ -703,6 +704,7 @@ class AdvancedSearchAPI(generics.GenericAPIView[Any]):
                     sort_target_attrname=sort_target_attrname,
                     sort_order=sort_order,
                     sort_target_attr_type=sort_target_attr_type,
+                    match_attrs_by_schema=True,
                 )
                 total_count = candidate_resp.ret_count
                 if not candidate_resp.ret_values:
@@ -1631,6 +1633,7 @@ class EntryBulkDeleteAPI(generics.DestroyAPIView[Any]):
                     for x in attrinfo
                 ],
                 limit=self.internal_limit,
+                match_attrs_by_schema=True,
             )
 
             entries = (

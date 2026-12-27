@@ -14,6 +14,7 @@ from airone.lib.elasticsearch import (
     AttrHint,
     EntryHint,
     EntrySearchResponse,
+    FilterKey,
     SimpleSearchResponse,
     SimpleSearchResults,
     execute_query,
@@ -65,6 +66,7 @@ class AdvancedSearchService:
         sort_target_attrname: str | None = None,
         sort_order: str = "asc",
         sort_target_attr_type: int | None = None,
+        match_attrs_by_schema: bool = False,
     ) -> AdvancedSearchResults:
         """Main method called from advanced search.
 
@@ -115,6 +117,10 @@ class AdvancedSearchService:
                 `max_result_window` (settings.ES_CONFIG["MAXIMUM_RESULTS_NUM"]).
                 If the matched count exceeds this bound the result is silently
                 truncated and a warning is logged.
+            match_attrs_by_schema (bool): Defaults to False.
+                If True, attributes are looked up by the EntityAttr that currently has the
+                name in hint_attrs, so results don't depend on the names in the index being
+                up to date. If False, they are looked up by the names in the index.
 
         Returns:
             AdvancedSearchResults: As a result of the search,
@@ -122,12 +128,6 @@ class AdvancedSearchService:
         """
         if not hint_attrs:
             hint_attrs = []
-
-        sort_clauses: list[dict[str, Any]] | None = None
-        if sort_target_attrname:
-            sort_clauses = make_attr_sort_clauses(
-                sort_target_attrname, sort_order, sort_target_attr_type
-            )
 
         if retrieve_all:
             # Use the Elasticsearch max_result_window as the upper bound. Beyond this
@@ -148,6 +148,20 @@ class AdvancedSearchService:
                 to_attr="prefetch_attrs",
             )
         )
+
+        duplicate_schema_ids: dict[str, list[int]] | None = None
+        if match_attrs_by_schema:
+            # Duplicates are counted across all models that have the attribute name. The names are
+            # compared exactly here because the database may ignore their case.
+            duplicate_schema_ids = {
+                h.name: [] for h in hint_attrs if h.filter_key == FilterKey.DUPLICATED
+            }
+            for attr_id, attr_name in EntityAttr.objects.filter(
+                name__in=duplicate_schema_ids, is_active=True
+            ).values_list("id", "name"):
+                if attr_name in duplicate_schema_ids:
+                    duplicate_schema_ids[attr_name].append(attr_id)
+
         for entity in entities:
             # Check for has permission to Entity
             if user and not user.has_permission(entity, ACLType.Readable):
@@ -171,6 +185,23 @@ class AdvancedSearchService:
                     else False
                 )
 
+                hint_attr.schema_ids = (
+                    [x.id for x in entity.prefetch_attrs if x.name == hint_attr.name]
+                    if match_attrs_by_schema
+                    else None
+                )
+
+            sort_clauses: list[dict[str, Any]] | None = None
+            if sort_target_attrname:
+                sort_clauses = make_attr_sort_clauses(
+                    sort_target_attrname,
+                    sort_order,
+                    sort_target_attr_type,
+                    next(
+                        (x.schema_ids for x in hint_attrs if x.name == sort_target_attrname), None
+                    ),
+                )
+
             # make query for elasticsearch to retrieve data user wants
             query = make_query(
                 entity,
@@ -183,6 +214,7 @@ class AdvancedSearchService:
                 exclude_referrals=exclude_referrals,
                 include_referrals=include_referrals,
                 entry_ids=entry_ids,
+                duplicate_schema_ids=duplicate_schema_ids,
             )
 
             # When entry_ids is specified, use its length as the effective limit to ensure
@@ -209,6 +241,7 @@ class AdvancedSearchService:
                                     or user.has_permission(entity_attr, ACLType.Readable)
                                 )
                                 else False,
+                                schema_ids=[entity_attr.id] if match_attrs_by_schema else None,
                             )
                         )
 
@@ -427,6 +460,7 @@ class AdvancedSearchService:
                         [str(entity_id)],
                         hint_attrs,
                         entry_ids=chunk,
+                        match_attrs_by_schema=True,
                     )
                     for record in search_result.ret_values:
                         matched_results[record.entry["id"]] = record
@@ -498,8 +532,10 @@ class AdvancedSearchService:
                         if pair_array_values:
                             new_info.attrs[join_attr.name]["value"] = [source_value]
                         if matched:
-                            for attr_name, attr_val in matched.attrs.items():
-                                new_info.attrs[f"{join_attr.name}.{attr_name}"] = attr_val
+                            for a in join_attr.attrinfo:
+                                new_info.attrs[f"{join_attr.name}.{a.name}"] = matched.attrs.get(
+                                    a.name, kls._EMPTY_ATTR
+                                )
                         else:
                             for a in join_attr.attrinfo:
                                 new_info.attrs[f"{join_attr.name}.{a.name}"] = kls._EMPTY_ATTR
@@ -524,8 +560,10 @@ class AdvancedSearchService:
                             continue  # filter did not match → exclude the entry
                         new_info = entry_info.model_copy(deep=True)
                         if matched:
-                            for attr_name, attr_val in matched.attrs.items():
-                                new_info.attrs[f"{join_attr.name}.{attr_name}"] = attr_val
+                            for a in join_attr.attrinfo:
+                                new_info.attrs[f"{join_attr.name}.{a.name}"] = matched.attrs.get(
+                                    a.name, kls._EMPTY_ATTR
+                                )
                         else:
                             for a in join_attr.attrinfo:
                                 new_info.attrs[f"{join_attr.name}.{a.name}"] = kls._EMPTY_ATTR

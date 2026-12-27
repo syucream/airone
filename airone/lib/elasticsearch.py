@@ -6,8 +6,19 @@ from typing import Any, Generic, Literal, NotRequired, TypeVar, cast
 
 from django.conf import settings
 from elasticsearch import Elasticsearch
-from elasticsearch.dsl.query import Bool, Exists, Ids, Match, Nested, Query, Range, Regexp, Term
-from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
+from elasticsearch.dsl.query import (
+    Bool,
+    Exists,
+    Ids,
+    Match,
+    Nested,
+    Query,
+    Range,
+    Regexp,
+    Term,
+    Terms,
+)
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 from typing_extensions import TypedDict
 
 from airone.lib.acl import ACLReader, ACLType
@@ -79,6 +90,10 @@ class AttrHint(BaseModel):
     filter_key: FilterKey | None = None
     keyword: str | None = None
     exact_match: bool | None = None
+    # EntityAttr ids that ``name`` currently stands for in the searched model. None matches
+    # attributes by the name stored in the index, which goes stale when one is renamed.
+    # AdvancedSearchService.search_entries() always overwrites this.
+    schema_ids: list[int] | None = Field(default=None, exclude=True)
 
 
 class EntryHint(BaseModel):
@@ -89,6 +104,8 @@ class EntryHint(BaseModel):
 
 
 class AttributeDocument(TypedDict):
+    # EntityAttr id. Documents indexed before this field was introduced don't have it.
+    schema_id: NotRequired[int]
     name: str
     type: int
     key: str
@@ -256,6 +273,7 @@ class EntryIndexField(enum.StrEnum):
     ENTITY_NAME = "entity.name"
     REFERRAL_NAME = "referrals.name"
     REFERRAL_ENTITY_ID = "referrals.schema.id"
+    ATTR_SCHEMA_ID = "attr.schema_id"
     ATTR_NAME = "attr.name"
     ATTR_VALUE = "attr.value"
     ATTR_VALUE_KEYWORD = "attr.value.keyword"
@@ -450,6 +468,10 @@ class ESS(Elasticsearch):
                     "attr": {
                         "type": "nested",
                         "properties": {
+                            "schema_id": {
+                                "type": "integer",
+                                "index": "true",
+                            },
                             "name": {
                                 "type": "text",
                                 "index": "true",
@@ -568,6 +590,7 @@ def make_query(
     exclude_referrals: list[int] = [],
     include_referrals: list[int] = [],
     entry_ids: list[int] | None = None,
+    duplicate_schema_ids: dict[str, list[int]] | None = None,
 ) -> dict[str, Any]:
     """Create a search query for Elasticsearch.
 
@@ -597,6 +620,9 @@ def make_query(
         include_referrals (list(int)): Default []
             If it's set, this method only targets items that are referred by
             items of specified Models.
+        duplicate_schema_ids (dict(str, list(int))): Default None
+            EntityAttr ids of all models by attribute name, among which duplicated values are
+            looked for. Attributes that aren't in this are looked up by the name in the index.
 
     Returns:
         dict[str, Any]: The created search query is returned.
@@ -614,7 +640,9 @@ def make_query(
             case FilterKey.NON_EMPTY:
                 hint_attr.keyword = "*"
             case FilterKey.DUPLICATED:
-                aggs_query = _make_aggs_query(hint_attr.name)
+                aggs_query = _make_aggs_query(
+                    hint_attr.name, (duplicate_schema_ids or {}).get(hint_attr.name)
+                )
                 # TODO Set to 1 for convenience
                 resp = cast(DuplicateValueSearchResponse, execute_query(aggs_query, 1))
                 keyword_infos = resp["aggregations"]["attr_aggs"]["attr_name_aggs"][
@@ -680,15 +708,13 @@ def make_query(
         # For APIv2: Only attributes with specified keywords are subject to existence check
         for hint in hint_attrs:
             if hint.name and hint.keyword:
-                attr_existence_should_clauses.append(
-                    _field_query(Term, EntryIndexField.ATTR_NAME, hint.name)
-                )
-    else:
+                attr_existence_should_clauses.append(_make_attr_query(hint.name, hint.schema_ids))
+    elif not any(hint.schema_ids for hint in hint_attrs):
+        # When the model is known to have one of the attributes, so do all of its entries even if
+        # they were indexed before the attribute was added.
         for hint in hint_attrs:
             if hint.name:
-                attr_existence_should_clauses.append(
-                    _field_query(Term, EntryIndexField.ATTR_NAME, hint.name)
-                )
+                attr_existence_should_clauses.append(_make_attr_query(hint.name, hint.schema_ids))
 
     # Add attribute existence check condition (commonized)
     if attr_existence_should_clauses:
@@ -781,9 +807,32 @@ def make_query_for_simple(
     }
 
 
-def _make_aggs_query(hint_attr_name: str) -> dict[str, Any]:
+def _make_attr_query(name: str, schema_ids: list[int] | None) -> Query:
+    """Create a query that selects the nested documents of an attribute.
+
+    The attribute name in the index is a copy taken when the entry was indexed, and renaming an
+    attribute doesn't refresh it. EntityAttr ids never change, so they are used when given. The
+    name is only consulted for documents that were indexed without the id.
+    """
+    name_query = _field_query(Term, EntryIndexField.ATTR_NAME, name)
+    if schema_ids is None:
+        return name_query
+
+    return Bool(
+        should=[
+            _field_query(Terms, EntryIndexField.ATTR_SCHEMA_ID, schema_ids),
+            Bool(
+                must=[name_query],
+                must_not=[Exists(field=EntryIndexField.ATTR_SCHEMA_ID.value)],
+            ),
+        ],
+        minimum_should_match=1,
+    )
+
+
+def _make_aggs_query(hint_attr_name: str, schema_ids: list[int] | None = None) -> dict[str, Any]:
     filter_query = Bool(
-        must=[_field_query(Term, EntryIndexField.ATTR_NAME, hint_attr_name)],
+        must=[_make_attr_query(hint_attr_name, schema_ids)],
         must_not=[_field_query(Term, EntryIndexField.ATTR_VALUE_KEYWORD, "")],
     )
     return {
@@ -1203,7 +1252,7 @@ def _make_an_attribute_filter(hint: AttrHint, keyword: str) -> Query:
         Query: Created attribute filter
 
     """
-    cond_attr: list[Query] = [_field_query(Term, EntryIndexField.ATTR_NAME, hint.name)]
+    cond_attr: list[Query] = [_make_attr_query(hint.name, hint.schema_ids)]
 
     date_params = _date_range_params(keyword)
     if date_params:
@@ -1264,11 +1313,14 @@ ENTRY_NAME_SORT_TARGET = "__entry_name__"
 
 
 def make_attr_sort_clauses(
-    target_attrname: str, order: str, attr_type: int | None
+    target_attrname: str,
+    order: str,
+    attr_type: int | None,
+    schema_ids: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Build ES sort clauses for Advanced Search.
 
-    For attribute targets, this emits a nested sort filtered by attr.name so
+    For attribute targets, this emits a nested sort filtered by the attribute so
     that the correct attribute drives the ordering, with entry name as a
     stable secondary key. Only the attribute types listed in
     ``is_sortable_attr_type`` are supported here — callers must validate.
@@ -1290,7 +1342,7 @@ def make_attr_sort_clauses(
                 "order": order,
                 "nested": {
                     "path": EntryIndexPath.ATTR.value,
-                    "filter": {"term": {EntryIndexField.ATTR_NAME.value: target_attrname}},
+                    "filter": _make_attr_query(target_attrname, schema_ids).to_dict(),
                 },
             }
         },
@@ -1426,6 +1478,11 @@ def make_search_results(
                 "schema": {"id": referral.schema.id, "name": referral.schema.name},
             }
 
+    hint_attr_names = {x.name for x in hint_attrs}
+    # Present results under the current attribute names, not the ones stored in the index
+    matches_by_schema = any(x.schema_ids is not None for x in hint_attrs)
+    name_by_schema_id = {schema_id: x.name for x in hint_attrs for schema_id in x.schema_ids or []}
+
     for entry, entry_info in ordered_hits:
         record = AdvancedSearchResultRecord(
             entity={"id": entry.schema.id, "name": entry.schema.name},
@@ -1463,37 +1520,44 @@ def make_search_results(
         # formalize attribute values according to the type
         for attrinfo in entry_info["attr"]:
             # Skip other than the target Attribute
-            if attrinfo["name"] not in [x.name for x in hint_attrs]:
+            attr_name: str | None = attrinfo["name"]
+            if matches_by_schema and "schema_id" in attrinfo:
+                attr_name = name_by_schema_id.get(attrinfo["schema_id"])
+            if attr_name is None or attr_name not in hint_attr_names:
                 continue
 
             ret_attrinfo: AdvancedSearchResultRecordAttr = {}
-            if attrinfo["name"] in record.attrs:
-                ret_attrinfo = record.attrs[attrinfo["name"]]
+            if attr_name in record.attrs:
+                ret_attrinfo = record.attrs[attr_name]
             else:
-                ret_attrinfo = record.attrs[attrinfo["name"]] = {}
+                ret_attrinfo = record.attrs[attr_name] = {}
 
             ret_attrinfo["is_readable"] = True
             ret_attrinfo["type"] = attrinfo["type"]
 
             # if target attribute is array type, then values would be stored in array
-            if attrinfo["name"] not in record.attrs:
+            if attr_name not in record.attrs:
                 if attrinfo["type"] & AttrType._ARRAY:
-                    record.attrs[attrinfo["name"]] = {}
+                    record.attrs[attr_name] = {}
                 else:
-                    record.attrs[attrinfo["name"]] = ret_attrinfo
+                    record.attrs[attr_name] = ret_attrinfo
 
             # Check for has permission to EntityAttr
-            if attrinfo["name"] not in [x.name for x in hint_attrs if x.is_readable]:
+            if attr_name not in [x.name for x in hint_attrs if x.is_readable]:
                 ret_attrinfo["is_readable"] = False
                 continue
 
             # Check for has permission to Attribute
             if not attrinfo["is_readable"]:
-                attr = entry.attrs.filter(schema__name=attrinfo["name"], is_active=True).first()
+                attrs = entry.attrs.filter(is_active=True)
+                if matches_by_schema and "schema_id" in attrinfo:
+                    attr = attrs.filter(schema_id=attrinfo["schema_id"]).first()
+                else:
+                    attr = attrs.filter(schema__name=attr_name).first()
                 if not attr:
                     Logger.warning(
                         "Non exist Attribute (entry:%s, name:%s) is registered in ESS."
-                        % (entry.id, attrinfo["name"])
+                        % (entry.id, attr_name)
                     )
                     continue
 

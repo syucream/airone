@@ -2197,6 +2197,7 @@ class ModelElasticsearchTest(BaseModelTest):
             result["attr"],
             [
                 {
+                    "schema_id": self._attr.schema.id,
                     "name": self._attr.name,
                     "type": self._attr.schema.type,
                     "key": "",
@@ -2233,6 +2234,7 @@ class ModelElasticsearchTest(BaseModelTest):
             result["attr"],
             [
                 {
+                    "schema_id": ref_attr.id,
                     "name": ref_attr.name,
                     "type": ref_attr.type,
                     "key": "",
@@ -2255,6 +2257,7 @@ class ModelElasticsearchTest(BaseModelTest):
             result["attr"],
             [
                 {
+                    "schema_id": ref_attr.id,
                     "name": ref_attr.name,
                     "type": ref_attr.type,
                     "key": "",
@@ -2292,6 +2295,7 @@ class ModelElasticsearchTest(BaseModelTest):
             result["attr"],
             [
                 {
+                    "schema_id": ref_attr2.id,
                     "name": ref_attr2.name,
                     "type": ref_attr2.type,
                     "key": "hoge",
@@ -2302,6 +2306,7 @@ class ModelElasticsearchTest(BaseModelTest):
                     "is_readable": True,
                 },
                 {
+                    "schema_id": ref_attr2.id,
                     "name": ref_attr2.name,
                     "type": ref_attr2.type,
                     "key": "fuga",
@@ -2320,6 +2325,7 @@ class ModelElasticsearchTest(BaseModelTest):
             result["attr"],
             [
                 {
+                    "schema_id": ref_attr2.id,
                     "name": ref_attr2.name,
                     "type": ref_attr2.type,
                     "key": "",
@@ -2330,6 +2336,7 @@ class ModelElasticsearchTest(BaseModelTest):
                     "is_readable": True,
                 },
                 {
+                    "schema_id": ref_attr2.id,
                     "name": ref_attr2.name,
                     "type": ref_attr2.type,
                     "key": "fuga",
