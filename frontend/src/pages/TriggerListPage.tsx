@@ -47,6 +47,7 @@ import {
   topPath,
   triggersPath,
 } from "routes/Routes";
+import { canEdit } from "services/ACLUtil";
 
 const StyledList = styled(List)(() => ({
   padding: "0",
@@ -283,6 +284,10 @@ export const TriggerListPage: FC = () => {
                 </TableHead>
                 <TableBody>
                   {triggers.value?.results?.map((trigger) => {
+                    // The API requires Writable on the Entity to change its triggers
+                    const isEditable =
+                      !isReadonly && canEdit(trigger.entity.permission);
+
                     return (
                       <StyledTableRow key={trigger.id}>
                         <TableCell>{trigger.entity.name}</TableCell>
@@ -311,29 +316,29 @@ export const TriggerListPage: FC = () => {
 
                         {/* Delete TriggerParent */}
                         <TableCell>
-                          <Confirmable
-                            componentGenerator={(handleOpen) => (
-                              <StyledIconButton
-                                onClick={handleOpen}
-                                disabled={isReadonly}
-                              >
-                                <DeleteOutlineIcon />
-                              </StyledIconButton>
-                            )}
-                            dialogTitle={t("trigger.list.confirmDelete")}
-                            onClickYes={() => handleDelete(trigger.id)}
-                          />
+                          {isEditable && (
+                            <Confirmable
+                              componentGenerator={(handleOpen) => (
+                                <StyledIconButton onClick={handleOpen}>
+                                  <DeleteOutlineIcon />
+                                </StyledIconButton>
+                              )}
+                              dialogTitle={t("trigger.list.confirmDelete")}
+                              onClickYes={() => handleDelete(trigger.id)}
+                            />
+                          )}
                         </TableCell>
 
                         {/* Edit TriggerParent */}
                         <TableCell>
-                          <StyledIconButton
-                            component={Link}
-                            to={editTriggerPath(trigger.id)}
-                            disabled={isReadonly}
-                          >
-                            <EditOutlinedIcon />
-                          </StyledIconButton>
+                          {isEditable && (
+                            <StyledIconButton
+                              component={Link}
+                              to={editTriggerPath(trigger.id)}
+                            >
+                              <EditOutlinedIcon />
+                            </StyledIconButton>
+                          )}
                         </TableCell>
                       </StyledTableRow>
                     );
