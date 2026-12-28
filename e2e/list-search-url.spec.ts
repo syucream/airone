@@ -71,3 +71,47 @@ test("list search URLs preserve search text across tabs and browser history", as
   await expectFilteredList(page, literal);
   expectNoBrowserFailures(failures);
 });
+
+test("clearing a filter resets pagination and Back restores the filtered page", async ({
+  page,
+}) => {
+  const failures = collectBrowserFailures(page);
+  await page.route(
+    (url) => url.pathname === "/entity/api/v2/",
+    (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const offset = Number(params.get("offset"));
+      const limit = Number(params.get("limit"));
+      const name = params.get("search") || "All models";
+      return route.fulfill({
+        json: {
+          count: limit + 1,
+          results: [
+            {
+              id: offset + 1,
+              name: `${name} #${offset / limit + 1}`,
+              is_toplevel: true,
+              permission: 8,
+            },
+          ],
+        },
+      });
+    },
+  );
+
+  const secondPage = "/ui/entities?query=100%25&page=2";
+  const filteredResult = page.getByRole("link", { name: "100% #2" });
+  await page.goto(secondPage);
+  await expect(filteredResult).toBeVisible();
+
+  await searchBox(page).clear();
+  await searchBox(page).press("Enter");
+  await expect(page).toHaveURL("/ui/entities?page=1");
+  await expect(page.getByRole("link", { name: "All models #1" })).toBeVisible();
+
+  await page.goBack();
+  await expect(page).toHaveURL(secondPage);
+  await expect(searchBox(page)).toHaveValue(percent.query);
+  await expect(filteredResult).toBeVisible();
+  expectNoBrowserFailures(failures);
+});
