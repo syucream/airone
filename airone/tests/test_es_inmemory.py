@@ -21,7 +21,7 @@ INDEX = "test-es-inmemory"
 NO_PERSIST = {"INDEX_NAME": INDEX, "PERSIST_PATH": None, "MAXIMUM_RESULTS_NUM": 500000}
 
 
-def doc(name, entity=("model", 1), attrs=(), referrals=(), is_readable=True):
+def doc(name, entity=("model", 1), attrs=(), referrals=()):
     """A document shaped like the one Entry.get_es_document() produces."""
     return {
         "name": name,
@@ -34,12 +34,10 @@ def doc(name, entity=("model", 1), attrs=(), referrals=(), is_readable=True):
                 "value": value,
                 "date_value": date_value,
                 "referral_id": "",
-                "is_readable": True,
             }
             for attr_name, value, date_value in attrs
         ],
         "referrals": list(referrals),
-        "is_readable": is_readable,
     }
 
 
@@ -160,7 +158,7 @@ class BoolTest(EngineTestBase):
         body = {
             "query": {
                 "bool": {
-                    "filter": [{"term": {"is_readable": True}}],
+                    "filter": [{"match_all": {}}],
                     "should": [{"term": {"name": "nothing-matches-this"}}],
                 }
             }
@@ -171,7 +169,7 @@ class BoolTest(EngineTestBase):
         body = {
             "query": {
                 "bool": {
-                    "filter": [{"term": {"is_readable": True}}],
+                    "filter": [{"match_all": {}}],
                     "should": [{"term": {"name": "alpha"}}],
                     "minimum_should_match": 1,
                 }

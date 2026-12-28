@@ -103,7 +103,6 @@ class AttributeDocument(TypedDict):
     referral_id: int | str
     # Holds the boolean flag for NAMED_OBJECT_BOOLEAN / ARRAY_NAMED_OBJECT_BOOLEAN.
     boolean: bool
-    is_readable: bool
 
 
 class IdNameDocument(TypedDict):
@@ -120,7 +119,6 @@ class EntryDocument(TypedDict):
     name: str
     attr: list[AttributeDocument]
     referrals: list[ReferralDocument]
-    is_readable: bool
 
 
 class SimpleSearchResultRecord(TypedDict):
@@ -491,15 +489,7 @@ class ESS(Elasticsearch):
                                 "type": "boolean",
                                 "index": "true",
                             },
-                            "is_readable": {
-                                "type": "boolean",
-                                "index": "true",
-                            },
                         },
-                    },
-                    "is_readable": {
-                        "type": "boolean",
-                        "index": "true",
                     },
                 }
             },
@@ -1512,7 +1502,7 @@ def make_search_results(
                 "schema": {"id": referral.schema.id, "name": referral.schema.name},
             }
 
-    # The index can be older than the ACL, so permissions are always decided by the database.
+    # The index has no permission information. It is always decided by the database.
     readable_entries = [
         entry
         for entry, _ in ordered_hits

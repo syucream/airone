@@ -154,9 +154,6 @@ def set(request: HttpRequest, recv_data: dict[str, Any]) -> JsonResponse | HttpR
     if isinstance(acl_obj, Attribute):
         acl_obj = acl_obj.parent_entry
 
-    if isinstance(acl_obj, Entry):
-        acl_obj.register_es()
-
     return JsonResponse(
         {
             "redirect_url": redirect_url,

@@ -609,9 +609,9 @@ class AdvancedSearchService:
                     # Elasticsearch bulk API format is add meta information and data pairs as sets.
                     # [
                     #     {"index": {"_id": 1}}
-                    #     {"name": {...}, "entity": {...}, "attr": {...}, "is_readable": {...}}
+                    #     {"name": {...}, "entity": {...}, "attr": {...}}
                     #     {"index": {"_id": 2}}
-                    #     {"name": {...}, "entity": {...}, "attr": {...}, "is_readable": {...}}
+                    #     {"name": {...}, "entity": {...}, "attr": {...}}
                     # ]
                     register_docs.append({"index": {"_id": entry.id}})
                     register_docs.append(es_doc)

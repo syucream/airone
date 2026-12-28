@@ -519,10 +519,8 @@ class ElasticSearchTest(TestCase):
                                     "key": "",
                                     "value": attr_value.value,
                                     "referral_id": "",
-                                    "is_readable": True,
                                 }
                             ],
-                            "is_readable": True,
                         },
                         "sort": [entry.name],
                     }

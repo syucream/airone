@@ -10,7 +10,6 @@ from airone.lib.test import AironeViewTest
 from airone.lib.types import AttrType
 from entity import tasks
 from entity.models import Entity, EntityAttr
-from entry.models import Entry
 from role.models import Role
 
 
@@ -807,29 +806,6 @@ class ViewTest(AironeViewTest):
         result = self._make_private_via_api(on_attribute=True)
         self.assertTrue(result["is_readable"])
         self.assertFalse(result["attrs"]["secret"]["is_readable"])
-        self.assertNotIn("S3CRET", json.dumps(result))
-
-    def test_update_acl_again_repairs_the_index_after_a_failure(self):
-        admin = self.admin_login()
-        entity = self.create_entity(
-            admin, "entity", attrs=[{"name": "secret", "type": AttrType.STRING}]
-        )
-        entry = self.add_entry(admin, "item", entity, values={"secret": "S3CRET"})
-        params = json.dumps({"is_public": False, "default_permission": ACLType.Nothing.id})
-
-        # The ACL is stored, but the search index is left behind.
-        with mock.patch.object(Entry, "register_es", side_effect=ConnectionError):
-            resp = self.client.put("/acl/api/v2/acls/%s" % entry.id, params, "application/json")
-        self.assertEqual(resp.status_code, 500)
-        entry.refresh_from_db()
-        self.assertFalse(entry.is_public)
-
-        resp = self.client.put("/acl/api/v2/acls/%s" % entry.id, params, "application/json")
-        self.assertEqual(resp.status_code, 200)
-
-        self.guest_login()
-        [result] = self._search_secret(entity)
-        self.assertFalse(result["is_readable"])
         self.assertNotIn("S3CRET", json.dumps(result))
 
     def test_update_attribute_acl_hides_every_type_from_advanced_search(self):

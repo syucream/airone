@@ -33,7 +33,6 @@ class SearchReferralACLTest(TestCase):
                     {
                         "_id": self.target.id,
                         "_source": {
-                            "is_readable": True,
                             "attr": [],
                             "referrals": [
                                 {

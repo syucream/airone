@@ -220,6 +220,13 @@ class SearchACLFromDBTest(AironeViewTest):
                 expected["ret_values"][0].update({"attrs": {}, "is_readable": False})
                 self.assertEqual(api(), expected)
 
+    def test_index_has_no_permission_information(self):
+        document = self.item.get_es_document()
+        for obj in (self.item, self.item.attrs.get(schema__name="secret")):
+            self.restrict(obj)
+        self.assertEqual(Entry.objects.get(id=self.item.id).get_es_document(), document)
+        self.assertNotIn("is_readable", json.dumps(document))
+
     def test_queries_do_not_grow_with_restricted_items(self):
         for obj in (self.item, self.item.attrs.get(schema__name="secret")):
             self.restrict(obj)

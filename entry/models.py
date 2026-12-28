@@ -2626,7 +2626,6 @@ class Entry(ACLBase):
 
         def _set_attrinfo(
             entity_attr: EntityAttr,
-            attr: Attribute | None,
             attrv: AttributeValue | None,
             container: list[AttributeDocument],
             is_recursive: bool = False,
@@ -2639,9 +2638,6 @@ class Entry(ACLBase):
                 "date_value": None,
                 "referral_id": "",
                 "boolean": False,
-                "is_readable": True
-                if (not attr or attr.is_public or attr.default_permission >= ACLType.Readable)
-                else False,
             }
 
             # default value for boolean attributes is False. _NAMED types (e.g.
@@ -2730,7 +2726,7 @@ class Entry(ACLBase):
                 if attrv is not None:
                     # Here is the case of parent array, set each child values
                     for x in attrv.data_array.all():
-                        _set_attrinfo(entity_attr, attr, x, container, True)
+                        _set_attrinfo(entity_attr, x, container, True)
 
                 # If there is no value in container,
                 # this set blank value for maching blank search request
@@ -2749,9 +2745,6 @@ class Entry(ACLBase):
                 }
                 for x in self.get_referred_objects().select_related("schema")
             ],
-            "is_readable": True
-            if (self.is_public or self.default_permission >= ACLType.Readable.id)
-            else False,
         }
 
         # The reason why this is a beat around the bush processing is for the case that Attibutes
@@ -2783,7 +2776,7 @@ class Entry(ACLBase):
                 else:
                     attrv = entry_attr.get_latest_value()
 
-            _set_attrinfo(entity_attr, entry_attr, attrv, document["attr"])
+            _set_attrinfo(entity_attr, attrv, document["attr"])
 
         return document
 

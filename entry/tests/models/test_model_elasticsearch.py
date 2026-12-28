@@ -2097,7 +2097,6 @@ class ModelElasticsearchTest(BaseModelTest):
             set_attrs = [x for x in es_registering_value["attr"] if x["name"] == attrname]
 
             self.assertTrue(all([x["type"] == attr.schema.type for x in set_attrs]))
-            self.assertTrue(all([x["is_readable"] is True for x in set_attrs]))
             for param_name in ["key", "value", "referral_id", "date_value"]:
                 if param_name in attrinfo:
                     self.assertEqual(
@@ -2204,7 +2203,6 @@ class ModelElasticsearchTest(BaseModelTest):
                     "date_value": None,
                     "referral_id": "",
                     "boolean": False,
-                    "is_readable": True,
                 }
             ],
         )
@@ -2240,7 +2238,6 @@ class ModelElasticsearchTest(BaseModelTest):
                     "date_value": None,
                     "referral_id": self._entry.id,
                     "boolean": False,
-                    "is_readable": True,
                 }
             ],
         )
@@ -2262,7 +2259,6 @@ class ModelElasticsearchTest(BaseModelTest):
                     "date_value": None,
                     "referral_id": "",  # expected not to have information about deleted entry
                     "boolean": False,
-                    "is_readable": True,
                 }
             ],
         )
@@ -2299,7 +2295,6 @@ class ModelElasticsearchTest(BaseModelTest):
                     "date_value": None,
                     "referral_id": self._entry.id,
                     "boolean": False,
-                    "is_readable": True,
                 },
                 {
                     "name": ref_attr2.name,
@@ -2309,7 +2304,6 @@ class ModelElasticsearchTest(BaseModelTest):
                     "date_value": None,
                     "referral_id": "",
                     "boolean": False,
-                    "is_readable": True,
                 },
             ],
         )
@@ -2327,7 +2321,6 @@ class ModelElasticsearchTest(BaseModelTest):
                     "date_value": None,
                     "referral_id": "",
                     "boolean": False,
-                    "is_readable": True,
                 },
                 {
                     "name": ref_attr2.name,
@@ -2337,7 +2330,6 @@ class ModelElasticsearchTest(BaseModelTest):
                     "date_value": None,
                     "referral_id": "",
                     "boolean": False,
-                    "is_readable": True,
                 },
             ],
         )

@@ -149,8 +149,6 @@ class ViewTest(AironeViewTest):
         self.assertEqual(resp.json()["redirect_url"], "/entry/edit/%s" % entry.id)
         self.assertEqual(self._role.permissions.last(), attr.writable)
         self.assertFalse(Attribute.objects.get(id=attr.id).is_public)
-        search_result = self._es.search(body={"query": {"term": {"name": entry.name}}})
-        self.assertFalse(search_result["hits"]["hits"][0]["_source"]["attr"][0]["is_readable"])
 
     def test_post_acl_set_entry(self):
         user = self.admin_login()
@@ -163,8 +161,6 @@ class ViewTest(AironeViewTest):
         self.assertEqual(resp.json()["redirect_url"], "/entry/show/%s" % entry.id)
         self.assertEqual(self._role.permissions.last(), entry.writable)
         self.assertFalse(Entry.objects.get(id=entry.id).is_public)
-        search_result = self._es.search(body={"query": {"term": {"name": entry.name}}})
-        self.assertFalse(search_result["hits"]["hits"][0]["_source"]["is_readable"])
 
     def test_post_acl_set_nothing(self):
         self.admin_login()
