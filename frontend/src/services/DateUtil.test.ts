@@ -12,13 +12,13 @@ import {
 } from "./DateUtil";
 
 describe("DateUtil", () => {
-  test.each([null, new Date(NaN)])(
-    "serializes a missing or invalid date (%s) as an empty field",
-    (date) => {
-      expect(serializeDateTime(date)).toBe("");
-      expect(serializeCalendarDate(date)).toBe("");
-    },
-  );
+  test.each([
+    null,
+    new Date(NaN),
+  ])("serializes a missing or invalid date (%s) as an empty field", (date) => {
+    expect(serializeDateTime(date)).toBe("");
+    expect(serializeCalendarDate(date)).toBe("");
+  });
 
   test("parses a calendar date at local midnight without rolling invalid days into March", () => {
     expect(parseCalendarDate("2024-02-29")).toEqual(new Date(2024, 1, 29));
