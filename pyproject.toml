@@ -43,6 +43,11 @@ strict_settings = false
 module = ["*.tests.*", "*/tests/*", "tests.*"]
 ignore_errors = true
 
+# Keep the parameter contract tests under the same strict checks as job.params.
+[[tool.mypy.overrides]]
+module = ["job.tests.test_params", "job.tests.test_task_params"]
+ignore_errors = false
+
 [[tool.mypy.overrides]]
 module = ["*.migrations.*"]
 ignore_errors = true

@@ -20,11 +20,11 @@ from user.models import User
 
 
 class JobParamsBoundaryTest(TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.user = User.objects.create(username="job-params-user")
 
-    def test_invalid_enqueue_does_not_create_row(self):
+    def test_invalid_enqueue_does_not_create_row(self) -> None:
         with self.assertRaises(ValidationError):
             Job._create_new_job(
                 self.user,
@@ -36,7 +36,7 @@ class JobParamsBoundaryTest(TestCase):
 
         self.assertEqual(Job.objects.count(), 0)
 
-    def test_edit_entity_params_coerces_legacy_string_ref_ids(self):
+    def test_edit_entity_params_coerces_legacy_string_ref_ids(self) -> None:
         params = EditEntityParams.model_validate(
             {
                 "name": "entity",
@@ -57,7 +57,7 @@ class JobParamsBoundaryTest(TestCase):
 
         self.assertEqual(params.attrs[0].ref_ids, [59])
 
-    def test_legacy_import_accepts_exported_referrals_without_persisting_them(self):
+    def test_legacy_import_accepts_exported_referrals_without_persisting_them(self) -> None:
         # `has_referral` YAML exports are re-importable, and the importer ignores the block.
         params = LegacyImportEntryParams.model_validate(
             [
@@ -72,7 +72,7 @@ class JobParamsBoundaryTest(TestCase):
         self.assertEqual(params.root[0].name, "entry")
         self.assertEqual(params.model_dump_json(), '[{"name":"entry","attrs":{"attr":"value"}}]')
 
-    def test_canonical_serialization_and_operation_aware_deduplication(self):
+    def test_canonical_serialization_and_operation_aware_deduplication(self) -> None:
         job = Job._create_new_job(
             self.user,
             None,
@@ -92,7 +92,7 @@ class JobParamsBoundaryTest(TestCase):
             Job.get_job_with_params(self.user, JobOperation.NOTIFY_UPDATE_ENTRY, {}).exists()
         )
 
-    def test_deduplication_finds_pre_deployment_json_representation(self):
+    def test_deduplication_finds_pre_deployment_json_representation(self) -> None:
         legacy_job = Job.objects.create(
             user=self.user,
             target_type=JobTarget.UNKNOWN,
@@ -111,7 +111,7 @@ class JobParamsBoundaryTest(TestCase):
             legacy_job,
         )
 
-    def test_typed_params_are_cached_and_expected_contract_is_checked(self):
+    def test_typed_params_are_cached_and_expected_contract_is_checked(self) -> None:
         job = Job._create_new_job(
             self.user,
             None,
@@ -131,7 +131,7 @@ class JobParamsBoundaryTest(TestCase):
             job.get_typed_params(dict)
 
     @mock.patch("airone.lib.job.mail_admins")
-    def test_task_exception_saves_searchable_error_message(self, mail_admins: mock.Mock):
+    def test_task_exception_saves_searchable_error_message(self, mail_admins: mock.Mock) -> None:
         job = Job.objects.create(
             user=self.user,
             target_type=JobTarget.UNKNOWN,
@@ -155,7 +155,7 @@ class JobParamsBoundaryTest(TestCase):
     @mock.patch("airone.lib.job.mail_admins")
     def test_invalid_legacy_row_fails_before_processing_without_mail_or_handler(
         self, mail_admins: mock.Mock
-    ):
+    ) -> None:
         job = Job.objects.create(
             user=self.user,
             target_type=JobTarget.UNKNOWN,
@@ -175,7 +175,7 @@ class JobParamsBoundaryTest(TestCase):
         mail_admins.assert_not_called()
         self.assertNotIn("secret-invalid-value", str(logger.call_args))
 
-    def test_registered_custom_contract_is_checked_by_common_readiness_boundary(self):
+    def test_registered_custom_contract_is_checked_by_common_readiness_boundary(self) -> None:
         class CustomParams(BaseModel):
             model_config = ConfigDict(strict=True)
             count: int
@@ -199,7 +199,7 @@ class JobParamsBoundaryTest(TestCase):
         self.assertEqual(job.status, JobStatus.ERROR)
         self.assertNotIn("invalid-secret", str(logger.call_args))
 
-    def test_processing_transition_rejects_invalid_params_when_readiness_is_skipped(self):
+    def test_processing_transition_rejects_invalid_params_when_readiness_is_skipped(self) -> None:
         job = Job.objects.create(
             user=self.user,
             target_type=JobTarget.UNKNOWN,
@@ -216,7 +216,7 @@ class JobParamsBoundaryTest(TestCase):
         self.assertEqual(job.status, JobStatus.ERROR)
         self.assertNotIn("invalid-secret", str(logger.call_args))
 
-    def test_operation_update_persists_canonical_params(self):
+    def test_operation_update_persists_canonical_params(self) -> None:
         job = Job._create_new_job(
             self.user,
             None,
@@ -233,7 +233,7 @@ class JobParamsBoundaryTest(TestCase):
         self.assertEqual(job.operation, JobOperation.EDIT_ENTRY)
         self.assertEqual(job.params, '{"attrs":[],"entry_name":"entry"}')
 
-    def test_legacy_custom_view_staging_pattern_remains_supported(self):
+    def test_legacy_custom_view_staging_pattern_remains_supported(self) -> None:
         entity = Entity.objects.create(name="entity", created_user=self.user)
         entry = Entry.objects.create(name="entry", schema=entity, created_user=self.user)
         custom_operation = 10_006
@@ -247,7 +247,7 @@ class JobParamsBoundaryTest(TestCase):
         self.assertEqual(job.operation, custom_operation)
         self.assertEqual(job.params, '{"attrs":[],"entry_name":"entry"}')
 
-    def test_factories_have_no_mutable_defaults(self):
+    def test_factories_have_no_mutable_defaults(self) -> None:
         for name, member in inspect.getmembers(Job, predicate=callable):
             if not name.startswith("new_"):
                 continue

@@ -19,7 +19,7 @@ from job.params import (
 
 
 class JobParamsTest(SimpleTestCase):
-    VALID_CORE_PARAMS = {
+    VALID_CORE_PARAMS: dict[int, dict[str, object] | list[object]] = {
         1: {"entry_name": "a", "attrs": [{"id": "1", "value": []}]},
         2: {
             "entry_name": "a",
@@ -96,18 +96,15 @@ class JobParamsTest(SimpleTestCase):
             int(JobOperation.IMPORT_ROLE_V2),
         }
         for operation in CORE_JOB_PARAMS:
-            wrong_root = {} if operation in list_root_operations else []
+            wrong_root: dict[str, object] | list[object] = (
+                {} if operation in list_root_operations else []
+            )
             with self.subTest(operation=operation), self.assertRaises(ValidationError):
                 validate_job_params(operation, wrong_root)
 
     def test_every_object_root_contract_rejects_unknown_top_level_field(self) -> None:
-        list_root_operations = {
-            int(JobOperation.IMPORT_ENTRY),
-            int(JobOperation.MAY_INVOKE_TRIGGER),
-            int(JobOperation.IMPORT_ROLE_V2),
-        }
         for operation, payload in self.VALID_CORE_PARAMS.items():
-            if operation in list_root_operations:
+            if not isinstance(payload, dict):
                 continue
             mutated = {**payload, "unknown_job_parameter": True}
             with self.subTest(operation=operation), self.assertRaises(ValidationError):
@@ -180,24 +177,20 @@ class JobParamsTest(SimpleTestCase):
             validate_job_params(JobOperation.MAY_INVOKE_TRIGGER, {})
 
     def test_legacy_entry_fixture_preserves_explicit_string_ids(self) -> None:
-        payload = {
-            "entry_name": "server-01",
-            "attrs": [
-                {
-                    "entity_attr_id": "12",
-                    "id": "",
-                    "value": [{"data": "active", "index": "0"}],
-                    "referral_key": [],
-                }
-            ],
+        attr = {
+            "entity_attr_id": "12",
+            "id": "",
+            "value": [{"data": "active", "index": "0"}],
+            "referral_key": [],
         }
+        payload = {"entry_name": "server-01", "attrs": [attr]}
         validated = validate_job_params(JobOperation.EDIT_ENTRY, payload)
         self.assertEqual(validated.attrs[0].entity_attr_id, "12")
         self.assertEqual(validated.attrs[0].value[0].index, 0)
         with self.assertRaises(ValidationError):
             validate_job_params(
                 JobOperation.EDIT_ENTRY,
-                {**payload, "attrs": [{**payload["attrs"][0], "entity_attr_id": 12}]},
+                {**payload, "attrs": [{**attr, "entity_attr_id": 12}]},
             )
 
     def test_copy_fixture_accepts_opaque_callback_post_data(self) -> None:
