@@ -2,9 +2,10 @@ import enum
 import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, time
-from typing import Any, Generic, Literal, NotRequired, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Generic, Literal, NotRequired, TypeVar, cast
 
 from django.conf import settings
+from django.db.models import Q
 from elasticsearch import Elasticsearch
 from elasticsearch.dsl.query import Bool, Exists, Ids, Match, Nested, Query, Range, Regexp, Term
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
@@ -17,6 +18,9 @@ from airone.lib.types import AttrType, BaseIntEnum, coerce_number
 from entity.models import Entity
 from entry.settings import CONFIG
 from user.models import User
+
+if TYPE_CHECKING:
+    from entry.models import Entry
 
 
 class AdvancedSearchResultRecordIdNamePair(TypedDict):
@@ -1340,6 +1344,88 @@ def execute_query(
     return res
 
 
+# Keeps each IN clause small enough for MySQL to resolve it with the index.
+_ACL_LOOKUP_CHUNK_SIZE = 10000
+
+
+class _AttrVisibility:
+    """Tells which attribute values in the index must not be returned to the user.
+
+    This costs one query per chunk when all attributes are public, and three otherwise.
+    The caller is responsible for the ACL of the EntityAttr.
+    """
+
+    def __init__(self, reader: ACLReader, entries: list["Entry"], attr_names: set[str]):
+        self._denied: set[tuple[int, str]] = set()
+        # Entries that have restricted attributes, and the requested attributes they have
+        self._restricted_entry_ids: set[int] = set()
+        self._existing: set[tuple[int, str]] = set()
+
+        if reader.user.is_superuser or not attr_names:
+            return
+        for start in range(0, len(entries), _ACL_LOOKUP_CHUNK_SIZE):
+            self._load(reader, entries[start : start + _ACL_LOOKUP_CHUNK_SIZE], attr_names)
+
+    def _load(self, reader: ACLReader, entries: list["Entry"], attr_names: set[str]) -> None:
+        from entry.models import Attribute
+
+        entries_by_id = {entry.id: entry for entry in entries}
+        restricted_attrs = Attribute.objects.filter(
+            is_public=False, default_permission__lt=ACLType.Readable.id
+        )
+        restricted_entry_ids = set(
+            restricted_attrs.filter(parent_entry_id__in=entries_by_id).values_list(
+                "parent_entry_id", flat=True
+            )
+        )
+        if not restricted_entry_ids:
+            return
+        self._restricted_entry_ids |= restricted_entry_ids
+
+        # Of all the attributes of these entries, only the requested ones are loaded.
+        requested = Q(
+            parent_entry_id__in=restricted_entry_ids,
+            schema__name__in=attr_names,
+            is_active=True,
+            schema__is_active=True,
+        )
+        for attr in restricted_attrs.filter(requested).select_related("schema__parent_entity"):
+            attr.parent_entry = entries_by_id[attr.parent_entry_id]
+            if not reader.has_permission(attr, ACLType.Readable):
+                self._denied.add((attr.parent_entry_id, attr.schema.name))
+
+        self._existing.update(
+            Attribute.objects.filter(requested).values_list("parent_entry_id", "schema__name")
+        )
+
+    def is_denied(self, entry_id: int, name: str) -> bool:
+        return (entry_id, name) in self._denied
+
+    def is_outdated(self, entry_id: int, attrinfo: AttributeDocument) -> bool:
+        """Whether the value belongs to an attribute that was deleted or renamed.
+
+        It is only checked for entries with restricted attributes, because the value may be one
+        that the user was not allowed to read.
+        """
+        return (
+            entry_id in self._restricted_entry_ids
+            and (entry_id, attrinfo["name"]) not in self._existing
+            and _has_indexed_value(attrinfo)
+        )
+
+
+def _has_indexed_value(attrinfo: AttributeDocument) -> bool:
+    # Zero is a value, unlike the False that boolean attributes have by default.
+    value = attrinfo["value"]
+    return bool(
+        (value is not False and value not in ("", None))
+        or attrinfo["key"]
+        or attrinfo["referral_id"]
+        or attrinfo.get("date_value")
+        or attrinfo.get("boolean")
+    )
+
+
 def make_search_results(
     user: User | None,
     res: EntrySearchResponse,
@@ -1409,8 +1495,8 @@ def make_search_results(
     # Referral links remain visible regardless of access to the linked item's details.
     # Resolve active links and current names in one database query.
     active_referrals: dict[int, AdvancedSearchResultRecordIdNamePair] = {}
-    reader = ACLReader(user) if user is not None and hint_referral is not None else None
-    if reader is not None:
+    reader = ACLReader(user) if user is not None else None
+    if reader is not None and hint_referral is not None:
         referral_ids = {
             referral["id"]
             for _, entry_info in ordered_hits
@@ -1425,6 +1511,19 @@ def make_search_results(
                 "name": referral.name,
                 "schema": {"id": referral.schema.id, "name": referral.schema.name},
             }
+
+    # The index can be older than the ACL, so permissions are always decided by the database.
+    readable_entries = [
+        entry
+        for entry, _ in ordered_hits
+        if reader is None or reader.has_permission(entry, ACLType.Readable)
+    ]
+    readable_entry_ids = {entry.id for entry in readable_entries}
+    visibility = (
+        _AttrVisibility(reader, readable_entries, {x.name for x in hint_attrs if x.is_readable})
+        if reader is not None
+        else None
+    )
 
     for entry, entry_info in ordered_hits:
         record = AdvancedSearchResultRecord(
@@ -1441,19 +1540,14 @@ def make_search_results(
                 )
             else:
                 record.referrals = []
-                if reader is not None and reader.has_permission(entry, ACLType.Readable):
+                if entry.id in readable_entry_ids:
                     record.referrals = [
                         active_referrals[referral["id"]]
                         for referral in entry_info.get("referrals", [])
                         if referral["id"] in active_referrals
                     ]
 
-        # Check for has permission to Entry. But it will be omitted when user is None.
-        if (
-            entry_info["is_readable"]
-            or user is None
-            or user.has_permission(entry, ACLType.Readable)
-        ):
+        if entry.id in readable_entry_ids:
             record.is_readable = True
         else:
             record.is_readable = False
@@ -1488,17 +1582,11 @@ def make_search_results(
                 continue
 
             # Check for has permission to Attribute
-            if not attrinfo["is_readable"]:
-                attr = entry.attrs.filter(schema__name=attrinfo["name"], is_active=True).first()
-                if not attr:
-                    Logger.warning(
-                        "Non exist Attribute (entry:%s, name:%s) is registered in ESS."
-                        % (entry.id, attrinfo["name"])
-                    )
-                    continue
-
-                if user is not None and not user.has_permission(attr, ACLType.Readable):
+            if visibility is not None:
+                if visibility.is_denied(entry.id, attrinfo["name"]):
                     ret_attrinfo["is_readable"] = False
+                    continue
+                if visibility.is_outdated(entry.id, attrinfo):
                     continue
 
             try:

@@ -5,6 +5,11 @@
 ### Added
 
 ### Changed
+* **[Breaking change]** Search results, including those of API v1
+  (`/api/v1/entry/search` and `/api/v1/entry/search_chain`), no longer contain values that the
+  user is not permitted to read but that were returned while the search index was outdated.
+  Responses are unchanged while the index is up to date.
+  Contributed by @syucream
 
 ### Fixed
 
