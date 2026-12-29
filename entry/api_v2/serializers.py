@@ -629,11 +629,13 @@ class EntryBaseSerializer(serializers.ModelSerializer[Entry]):
 
             # Only a changed value is checked. Leaving a value as it is must not fail,
             # even if it collides with a value written while the constraint was off.
-            attr = self.instance.attrs.filter(schema=entity_attr, is_active=True).first()
+            attrs = self.instance.attrs.filter(schema=entity_attr)
+            attr = attrs.filter(is_active=True).first()
             if attr is not None and not attr.is_updated(value):
                 return
-            # Saving creates the attribute under the item when it doesn't exist yet
-            targets.append(attr or self.instance)
+            # Without an active attribute, saving restores the inactive one with its own
+            # permission, or creates a new one under the item
+            targets.append(attr or attrs.first() or self.instance)
 
         # Values of attributes the user cannot write are ignored when saving. Refusing them
         # here would only tell the user whether another item has the value.

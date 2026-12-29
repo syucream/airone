@@ -11,7 +11,7 @@ from common.tests.compat import post_import
 from entity.models import Entity, EntityAttr
 from entry import tasks
 from entry.api_v2.serializers import EntryUpdateSerializer
-from entry.models import Attribute, Entry
+from entry.models import Attribute, AttributeValue, Entry
 from job.models import Job, JobOperation, JobStatus
 
 
@@ -129,9 +129,18 @@ class EntryUniqueValueTest(AironeViewTest):
         self.assertEqual(other.get_attrv("serial").value, "SN-2")
         self.assertEqual(other.get_attrv("note").value, "changed")
 
+        # An inactive attribute is restored with its own permission when saving
+        Attribute.objects.filter(parent_entry=other, schema=self._attr("serial")).update(
+            is_active=False
+        )
+        resp = self._update(other, {"serial": "SN-1"})
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        self.assertEqual(other.get_attrv("serial").value, "SN-2")
+
         # An attribute that the item doesn't have yet is created under the item when saving
         unwritable = self.add_entry(self.user, "unwritable", self.entity)
-        unwritable.attrs.filter(schema=self._attr("serial")).update(is_active=False)
+        AttributeValue.objects.filter(parent_attr__parent_entry=unwritable).delete()
+        unwritable.attrs.filter(schema=self._attr("serial")).delete()
         Entry.objects.filter(id=unwritable.id).update(
             is_public=False, default_permission=ACLType.Readable.id
         )
