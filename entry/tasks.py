@@ -1147,6 +1147,7 @@ def export_search_result_v2(self: Any, job: Job) -> tuple[JobStatus, str, ACLBas
         hint_entry=hint_entry,
         exclude_referrals=params.get("exclude_referrals", []),
         include_referrals=params.get("include_referrals", []),
+        match_attrs_by_schema=True,
     )
 
     is_csv = params["export_style"] == "csv"
@@ -1374,6 +1375,7 @@ def bulk_update_entries(
         else None,
         entry_ids=job_params.get("entry_ids"),
         retrieve_all=True,
+        match_attrs_by_schema=True,
     )
 
     # update each items in accordance with job_params.value parameter

@@ -131,6 +131,28 @@ class SearchACLFromDBTest(AironeViewTest):
                 Entry.objects.get(id=item.id).register_es()
                 self.assertEqual(search_secret(), {**hidden, "value": "public"})
 
+    def test_value_of_attribute_with_swapped_name_does_not_leak(self):
+        """The name-based search of API v1 finds the old value under the name of another one."""
+        secret, public = (self.entity.attrs.get(name=x) for x in ("secret", "open"))
+        self.restrict(self.item.attrs.get(schema=secret))
+        for schema, name in ((secret, "tmp"), (public, "secret"), (secret, "open")):
+            schema.name = name
+            schema.save()
+
+        [result] = self.search()
+        self.assertEqual(
+            result.attrs,
+            {
+                "secret": {"type": AttrType.STRING.value, "is_readable": True},
+                "open": {"type": AttrType.STRING.value, "is_readable": False},
+            },
+        )
+
+        Entry.objects.get(id=self.item.id).register_es()
+        [result] = self.search()
+        self.assertEqual(result.attrs["secret"]["value"], "hello")
+        self.assertNotIn("value", result.attrs["open"])
+
     def test_zero_of_replaced_attribute_does_not_leak(self):
         entity = self.create_entity(
             self.admin, "numbers", attrs=[{"name": "secret", "type": AttrType.NUMBER}]
