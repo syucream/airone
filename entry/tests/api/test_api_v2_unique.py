@@ -4,12 +4,14 @@ from unittest import mock
 import yaml
 from rest_framework import status
 
+from airone.lib.acl import ACLType
 from airone.lib.test import AironeViewTest
 from airone.lib.types import AttrType
 from common.tests.compat import post_import
 from entity.models import Entity, EntityAttr
 from entry import tasks
-from entry.models import Entry
+from entry.api_v2.serializers import EntryUpdateSerializer
+from entry.models import Attribute, Entry
 from job.models import Job, JobOperation, JobStatus
 
 
@@ -79,6 +81,7 @@ class EntryUniqueValueTest(AironeViewTest):
         for attr_name, value in [
             ("serial", "SN-1"),
             ("num", "1.0"),
+            ("num", True),  # stored as 1.0
             ("obj", self.ref_entry.id),
         ]:
             with self.subTest(attr=attr_name):
@@ -114,6 +117,37 @@ class EntryUniqueValueTest(AironeViewTest):
         resp = self._update(other, {"serial": "SN-1"})
         self._assert_duplicated(resp, "serial")
         self.assertEqual(other.get_attrv("serial").value, "SN-2")
+
+    def test_value_of_unwritable_attribute_is_ignored(self):
+        # The value is not saved, so whether it is a duplicate must not be reported either
+        other = self.add_entry(self.user, "other", self.entity, values={"serial": "SN-2"})
+        Attribute.objects.filter(parent_entry=other, schema=self._attr("serial")).update(
+            is_public=False, default_permission=ACLType.Readable.id
+        )
+        resp = self._update(other, {"serial": "SN-1", "note": "changed"})
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        self.assertEqual(other.get_attrv("serial").value, "SN-2")
+        self.assertEqual(other.get_attrv("note").value, "changed")
+
+        # An attribute that the item doesn't have yet is created under the item when saving
+        unwritable = self.add_entry(self.user, "unwritable", self.entity)
+        unwritable.attrs.filter(schema=self._attr("serial")).update(is_active=False)
+        Entry.objects.filter(id=unwritable.id).update(
+            is_public=False, default_permission=ACLType.Readable.id
+        )
+        serializer = EntryUpdateSerializer(
+            instance=Entry.objects.get(id=unwritable.id),
+            data={"attrs": [{"id": self._attr("serial").id, "value": "SN-1"}]},
+            context={"_user": self.user},
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+        EntityAttr.objects.filter(id=self._attr("serial").id).update(
+            is_public=False, default_permission=ACLType.Readable.id
+        )
+        resp = self._create("new", {"serial": "SN-1"})
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        self.assertNotEqual(Entry.objects.get(name="new").get_attrv("serial").value, "SN-1")
 
     def test_update_keeping_own_value(self):
         # Sending the item's own current value along with other changes is allowed

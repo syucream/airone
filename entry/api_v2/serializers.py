@@ -611,7 +611,7 @@ class EntryBaseSerializer(serializers.ModelSerializer[Entry]):
                 raise IncorrectTypeError("attrs id(%s) - %s" % (attr["id"], msg))
 
             if entity_attr.is_unique:
-                self._validate_unique_value(entity_attr, attr["value"])
+                self._validate_unique_value(entity_attr, attr["value"], user)
 
         # check custom validate
         if custom_view.is_custom("validate_entry", schema.name):
@@ -619,8 +619,11 @@ class EntryBaseSerializer(serializers.ModelSerializer[Entry]):
                 "validate_entry", schema.name, user, schema.name, name, attrs, self.instance
             )
 
-    def _validate_unique_value(self, entity_attr: EntityAttr, value: Any) -> None:
+    def _validate_unique_value(
+        self, entity_attr: EntityAttr, value: Any, user: User | None
+    ) -> None:
         exclude_entry_id: int | None = None
+        targets: list[ACLBase] = [entity_attr]
         if isinstance(self.instance, Entry):
             exclude_entry_id = self.instance.id
 
@@ -629,6 +632,17 @@ class EntryBaseSerializer(serializers.ModelSerializer[Entry]):
             attr = self.instance.attrs.filter(schema=entity_attr, is_active=True).first()
             if attr is not None and not attr.is_updated(value):
                 return
+            # Saving creates the attribute under the item when it doesn't exist yet
+            targets.append(attr or self.instance)
+
+        # Values of attributes the user cannot write are ignored when saving. Refusing them
+        # here would only tell the user whether another item has the value.
+        if (
+            not self.privileged_mode
+            and user is not None
+            and not all(user.has_permission(x, ACLType.Writable) for x in targets)
+        ):
+            return
 
         if entity_attr.is_unique_value_used(value, exclude_entry_id=exclude_entry_id):
             # Not DuplicatedObjectExistsError: the UI replaces the message of that code

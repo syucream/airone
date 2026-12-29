@@ -269,6 +269,7 @@ def validate_unique_constraint(
     is_unique: bool,
     default_value: Any,
     existing_attr: EntityAttr | None = None,
+    user: User | None = None,
 ) -> None:
     """Validates the is_unique configuration of an attribute being created or updated."""
     if not is_unique:
@@ -286,7 +287,7 @@ def validate_unique_constraint(
     # Refuse to enable the constraint while existing Items already violate it, so that
     # an enabled constraint always means the current values are unique.
     if existing_attr is not None and not existing_attr.is_unique:
-        duplicated = existing_attr.get_duplicated_values()
+        duplicated = existing_attr.get_duplicated_values(user=user)
         if duplicated:
             raise ValidationError(
                 "The unique constraint of attribute '%s' cannot be enabled because some "
@@ -725,6 +726,7 @@ class EntityAttrUpdateSerializer(serializers.ModelSerializer[EntityAttr]):
                 attr.get("is_unique", existing_attr.is_unique if existing_attr else False),
                 effective_default_value,
                 existing_attr,
+                self.context.get("_user") or self.context["request"].user,
             )
 
         return attr

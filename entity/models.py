@@ -11,7 +11,7 @@ from django.utils import timezone
 from simple_history.models import HistoricalRecords
 
 from acl.models import ACLBase
-from airone.lib.acl import ACLObjType
+from airone.lib.acl import ACLObjType, ACLReader, ACLType
 from airone.lib.types import AttrDefaultValue, AttrType
 from category.models import Category
 from webhook.models import Webhook
@@ -323,7 +323,7 @@ class EntityAttr(ACLBase):
                     return str(value) if value else None
 
                 case AttrType.NUMBER:
-                    if value is None or value == "" or isinstance(value, bool):
+                    if value is None or value == "":
                         return None
                     number = float(value)
                     # Attribute.add_value() stores numbers as str(float(value))
@@ -396,11 +396,12 @@ class EntityAttr(ACLBase):
 
         return values.exists()
 
-    def get_duplicated_values(self, limit: int = 5) -> list[str]:
+    def get_duplicated_values(self, limit: int = 5, user: Optional["User"] = None) -> list[str]:
         """Returns up to `limit` values that more than one active Item currently shares.
 
         This is used to refuse enabling is_unique on an attribute whose data already
-        violates it. Values are returned as display strings.
+        violates it. Values are returned as display strings. When `user` is given, a value
+        that the user cannot read on any Item is replaced with a placeholder.
         """
         field = self.UNIQUE_VALUE_FIELDS.get(self.type)
         if field is None:
@@ -432,10 +433,30 @@ class EntityAttr(ACLBase):
 
         if field == "referral_id":
             names = dict(ACLBase.objects.filter(id__in=duplicated).values_list("id", "name"))
-            return [names.get(x, str(x)) for x in duplicated]
-        if field in ("date", "datetime"):
-            return [x.isoformat() for x in duplicated]
-        return [str(x) for x in duplicated]
+            displayed = [names.get(x, str(x)) for x in duplicated]
+        elif field in ("date", "datetime"):
+            displayed = [x.isoformat() for x in duplicated]
+        else:
+            displayed = [str(x) for x in duplicated]
+
+        if user is None or user.is_superuser:
+            return displayed
+
+        def _is_readable(value: Any) -> bool:
+            holders = values.filter(**{field: value}).select_related(
+                "parent_attr__schema__parent_entity", "parent_attr__parent_entry__schema"
+            )
+            return any(
+                reader.has_permission(x.parent_attr, ACLType.Readable)
+                for x in holders.iterator()
+                if field != "value" or x.value == value
+            )
+
+        reader = ACLReader(user)
+        return [
+            text if _is_readable(value) else "(not permitted to read)"
+            for value, text in zip(duplicated, displayed)
+        ]
 
 
 class Entity(ACLBase):

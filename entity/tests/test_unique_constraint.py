@@ -130,6 +130,20 @@ class EntityAttrUniqueConstraintTest(AironeViewTest):
             )
             self.assertFalse(self._attr(attr_name).is_unique)
 
+    def test_enable_unique_does_not_reveal_unreadable_values(self):
+        for i, (value, is_public) in enumerate(
+            [("open", True), ("open", True), ("secret", False), ("secret", False)]
+        ):
+            entry = self.add_entry(self.user, "e%d" % i, self.entity, values={"str": value})
+            Entry.objects.filter(id=entry.id).update(is_public=is_public)
+
+        resp = self._update_attr({"id": self._attr("str").id, "is_unique": True})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        [message] = self._error_messages(resp)
+        self.assertTrue(
+            message.endswith("share the same value: open, (not permitted to read)"), message
+        )
+
     def test_enable_unique_ignores_deleted_items_and_old_values(self):
         e1 = self.add_entry(self.user, "e1", self.entity, values={"str": "dup"})
         e2 = self.add_entry(self.user, "e2", self.entity, values={"str": "dup"})
