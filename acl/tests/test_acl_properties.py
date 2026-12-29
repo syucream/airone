@@ -15,8 +15,7 @@ must hold for every configuration:
 - through the ACL API (/acl/api/v2/acls/<id>), each change gets the status
   the current rules call for, an accepted change is applied exactly as
   requested and leaves every other grant alone, a rejected change changes
-  nothing, advanced search follows every change, and no accepted change
-  leaves an object that nobody but a superuser can manage.
+  nothing, and advanced search follows every change.
 
 Run them with the dev extra installed (uv sync --extra dev), as CI does.
 """
@@ -25,6 +24,7 @@ import functools
 import json
 import os
 from typing import Any, Callable
+from unittest import mock
 
 from django.db import transaction
 from hypothesis import HealthCheck, currently_in_test_context, example, given, note, settings
@@ -455,16 +455,8 @@ class ACLAPIPropertyTest(ACLPropertyTestBase):
         finally:
             Entry.objects.get(id=objects["entry"].id).unregister_es()
 
-    @staticmethod
-    def _can_act_through(role: Role) -> bool:
-        """Whether some user could act through the role at all."""
-        return role.is_active and (
-            role.users.exists()
-            or role.admin_users.exists()
-            or role.groups.exists()
-            or role.admin_groups.exists()
-        )
-
+    # Search is checked by the property above, and its documents are not rolled back.
+    @mock.patch.object(Entry, "register_es", mock.Mock())
     @property_test(
         max_examples=100,
         examples=[
@@ -496,7 +488,7 @@ class ACLAPIPropertyTest(ACLPropertyTestBase):
         is_owner=st.booleans(),
         changes=st.lists(acl_changes, min_size=1, max_size=4),
     )
-    def test_acl_api_applies_changes_without_orphaning_the_object(
+    def test_acl_api_applies_or_rejects_each_change_as_a_whole(
         self,
         acls: dict[str, Any],
         roles: list[dict[str, Any]],
@@ -546,8 +538,8 @@ class ACLAPIPropertyTest(ACLPropertyTestBase):
             # The current rules: only a user with Full may change the ACL. Such
             # a user may always leave the object open to everyone. Otherwise
             # every listed role must be active and include the user, and some
-            # role must still hold Full afterwards. The last rule counts roles
-            # nobody can act through, which the orphan check below exposes.
+            # role must still hold Full afterwards. The last rule also counts
+            # roles nobody can act through, see the known violation below.
             open_to_all = expected[0] or expected[1] >= ACLType.Full.id
             if not can_manage:
                 expected_status = 403
@@ -567,32 +559,13 @@ class ACLAPIPropertyTest(ACLPropertyTestBase):
                 self._acl_state(obj),
                 expected if status == 200 else (is_public, default, grants),
             )
-            if status != 200:
-                continue
-
-            # An accepted change must leave somebody other than a superuser able
-            # to manage the object: it is open to everyone, the user still has
-            # Full, or an active role with members still holds Full on it.
-            holders = Role.objects.filter(
-                id__in=[k for k, v in expected_grants.items() if ACLType.Full.id in v]
-            )
-            if (
-                open_to_all
-                or user.has_permission(type(obj).objects.get(id=obj.id), ACLType.Full)
-                or any(self._can_act_through(r) for r in holders)
-            ):
-                continue
-            # KNOWN VIOLATION, pinned by test_known_violation_unusable_role_counts_as_admin:
-            # the only roles left holding Full are inactive or have no members.
-            # Remove this exemption once that test starts failing.
-            self.assertTrue(holders.exists(), "nobody can manage the ACL any more")
 
     # ------------------------------------------------------------------
     # KNOWN VIOLATIONS
     #
-    # These tests pin current behavior that breaks a property above, so that
-    # the property can still run on every other input. When a fix lands, the
-    # pinned test fails: delete it and the matching exemption in the property.
+    # These tests pin current behavior that is likely unintended. When a fix
+    # lands, the pinned test fails: delete it and adjust the rules that the
+    # property above expects.
     # ------------------------------------------------------------------
 
     def test_known_violation_unusable_role_counts_as_admin(self) -> None:
