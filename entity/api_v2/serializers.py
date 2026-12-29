@@ -1502,6 +1502,19 @@ class EntityDetailSerializer(EntityListSerializer):
             "delete_chain_exclude_entities",
         ]
 
+    def to_representation(self, instance: Entity) -> dict[str, Any]:
+        ret = super().to_representation(instance)
+
+        # Webhook settings carry credentials for the receiving endpoint (e.g. an
+        # Authorization header) and the URL itself may embed secrets. Only users
+        # who are allowed to edit them (EntityUpdateSerializer requires Writable)
+        # receive the configuration; readers get an empty list. The permission
+        # level computed for the response is reused to avoid re-evaluating ACLs.
+        if ret["permission"] < ACLType.Writable.value:
+            ret["webhooks"] = []
+
+        return ret
+
     @extend_schema_field(serializers.ListField(child=EntityDetailAttributeSerializer()))
     def get_attrs(self, obj: Entity) -> list[EntityDetailAttribute]:
         user = User.objects.get(id=self.context["request"].user.id)
@@ -1825,7 +1838,7 @@ class EntityAttrImportExportSerializer(serializers.ModelSerializer[EntityAttr]):
     name = serializers.CharField(required=False)
     type = serializers.IntegerField(required=False)
     entity = serializers.CharField(required=False)
-    created_user = serializers.CharField(required=False)
+    created_user = serializers.CharField(required=False, write_only=True)
     refer = serializers.CharField(allow_blank=True)
 
     class Meta:
@@ -1834,7 +1847,6 @@ class EntityAttrImportExportSerializer(serializers.ModelSerializer[EntityAttr]):
 
     def to_representation(self, instance: EntityAttr) -> dict[str, Any]:
         return {
-            "created_user": instance.created_user.username,
             "entity": instance.parent_entity.name,
             "id": instance.id,
             "is_mandatory": instance.is_mandatory,
@@ -1850,16 +1862,11 @@ class EntityAttrImportExportSerializer(serializers.ModelSerializer[EntityAttr]):
 class EntityImportExportSerializer(serializers.ModelSerializer[Entity]):
     id = serializers.IntegerField(required=False)
     name = serializers.CharField(required=False)
-    created_user = serializers.CharField(required=False)
+    created_user = serializers.CharField(required=False, write_only=True)
 
     class Meta:
         model = Entity
         fields = ["id", "name", "note", "item_name_pattern", "status", "created_user"]
-
-    def to_representation(self, instance: Entity) -> dict[str, Any]:
-        ret = super().to_representation(instance)
-        ret["created_user"] = instance.created_user.username
-        return ret
 
 
 # The format keeps compatibility with entity.views and dashboard.views

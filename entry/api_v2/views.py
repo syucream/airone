@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, cast
 
-from django.db.models import OuterRef, Prefetch, Q, QuerySet, Subquery
+from django.db.models import OuterRef, Prefetch, Q, QuerySet, Subquery, prefetch_related_objects
 from drf_spectacular.helpers import forced_singular_serializer
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -19,7 +19,7 @@ from rest_framework.serializers import BaseSerializer
 
 from airone.exceptions import ElasticsearchException
 from airone.lib import custom_view
-from airone.lib.acl import ACLType
+from airone.lib.acl import ACLReader, ACLType
 from airone.lib.drf import (
     DuplicatedObjectExistsError,
     EnvelopeYAMLParser,
@@ -79,6 +79,7 @@ from entry.services import AdvancedSearchService
 from entry.settings import CONFIG
 from entry.settings import CONFIG as ENTRY_CONFIG
 from group.models import Group
+from isolation.models import IsolationParent
 from job.api_v2.serializers import ImportPreviewJobsSerializer
 from job.models import Job, JobOperation, JobStatus
 from job.params import BulkEditParams, BulkEditRollbackParams
@@ -434,7 +435,27 @@ class searchAPI(viewsets.ReadOnlyModelViewSet[Any]):
             limit=limit,
             offset=offset,
         )
-        return list(results["ret_values"])
+
+        # Elasticsearch does not store the requesting user's ACL. Drop hits whose
+        # model or item the user cannot read. Filtering happens after offset/limit
+        # are applied, so a page may hold fewer items than requested.
+        reader = ACLReader(cast("User", self.request.user))
+        entries = Entry.objects.filter(
+            id__in=[int(result["id"]) for result in results["ret_values"]],
+            is_active=True,
+            schema__is_active=True,
+        ).select_related("schema")
+        readable_schemas: dict[int, bool] = {}
+        readable_ids: set[int] = set()
+        for entry in entries:
+            if entry.schema_id not in readable_schemas:
+                readable_schemas[entry.schema_id] = reader.has_permission(
+                    entry.schema, ACLType.Readable
+                )
+            if readable_schemas[entry.schema_id] and reader.has_permission(entry, ACLType.Readable):
+                readable_ids.add(entry.id)
+
+        return [result for result in results["ret_values"] if int(result["id"]) in readable_ids]
 
 
 class EntryNetworkSearchAPI(generics.GenericAPIView[Any]):
@@ -990,16 +1011,12 @@ class EntryAttrReferralsAPI(viewsets.ReadOnlyModelViewSet[Any]):
         entity_attr = self._resolve_entity_attr()
 
         conditions = {"is_active": True}
-        conditions_q = Q()
         normalized_keyword: str | None = None
         if keyword:
             normalized_keyword = normalize_search_text(keyword)
-            conditions_q = Q()
 
         # TODO support natural sort?
         if entity_attr.type & AttrType.OBJECT:
-            from isolation.models import IsolationParent
-
             user = cast("User", self.request.user)
             referral_models = list(entity_attr.referral.all())
             readable_model_ids = {
@@ -1008,13 +1025,13 @@ class EntryAttrReferralsAPI(viewsets.ReadOnlyModelViewSet[Any]):
                 if user.has_permission(model, ACLType.Readable)
             }
             self._has_restricted_items = len(readable_model_ids) != len(referral_models)
-            qs = Entry.objects.filter(
-                conditions_q, **conditions, schema_id__in=readable_model_ids
+            candidates = Entry.objects.filter(
+                **conditions, schema_id__in=readable_model_ids
             ).order_by("name")
-            isolated_ids = IsolationParent.get_isolated_entry_ids(qs, entity_attr.parent_entity)
-            qs = qs.exclude(id__in=isolated_ids)
-            # Bounded prefetch to resolve display_label without N+1 when
-            # display_attr is configured on the caller-side EntityAttr.
+            entries = self._collect_readable_entries(
+                candidates, normalized_keyword, entity_attr.parent_entity
+            )
+            # Resolve display_label only for the few entries that are returned
             if entity_attr.display_attr:
                 display_attrv_prefetch = Prefetch(
                     "values",
@@ -1032,16 +1049,8 @@ class EntryAttrReferralsAPI(viewsets.ReadOnlyModelViewSet[Any]):
                     .prefetch_related(display_attrv_prefetch),
                     to_attr="_display_attr_list",
                 )
-                qs = qs.prefetch_related(display_attr_prefetch)
-            entries: list[Entry] = list(qs)
-            if keyword:
-                assert normalized_keyword is not None
-                entries = [
-                    entry
-                    for entry in entries
-                    if normalized_keyword in normalize_search_text(entry.name)
-                ]
-            return cast(QuerySet[Any], self._filter_readable(entries, Entry))
+                prefetch_related_objects(entries, display_attr_prefetch)
+            return cast(QuerySet[Any], entries)
         elif entity_attr.type & AttrType.GROUP:
             groups: list[Group] = cast(
                 list[Group], list(Group.objects.filter(**conditions).order_by("name"))
@@ -1053,7 +1062,7 @@ class EntryAttrReferralsAPI(viewsets.ReadOnlyModelViewSet[Any]):
                     for group in groups
                     if normalized_keyword in normalize_search_text(group.name)
                 ]
-            return cast(QuerySet[Any], self._filter_readable(groups, Group))
+            return cast(QuerySet[Any], groups[: CONFIG.MAX_LIST_REFERRALS])
         elif entity_attr.type & AttrType.ROLE:
             roles = list(Role.objects.filter(**conditions).order_by("name"))
             if keyword:
@@ -1061,21 +1070,65 @@ class EntryAttrReferralsAPI(viewsets.ReadOnlyModelViewSet[Any]):
                 roles = [
                     role for role in roles if normalized_keyword in normalize_search_text(role.name)
                 ]
-            return cast(QuerySet[Any], self._filter_readable(roles, Role))
+            return cast(QuerySet[Any], roles[: CONFIG.MAX_LIST_REFERRALS])
         else:
             raise IncorrectTypeError(f"unsupported attr type: {entity_attr.type}")
 
-    def _filter_readable(self, objects: list[Any], model: type[Any]) -> list[Any]:
-        if model is not Entry:
-            self._has_restricted_items = getattr(self, "_has_restricted_items", False)
-            return objects[: CONFIG.MAX_LIST_REFERRALS]
+    def _collect_readable_entries(
+        self,
+        candidates: QuerySet[Entry],
+        normalized_keyword: str | None,
+        requesting_entity: Entity,
+    ) -> list[Entry]:
+        """Returns up to MAX_LIST_REFERRALS readable entries, scanning in name order.
+
+        Only (id, name) is loaded while scanning. Entries are loaded, isolation-checked and
+        permission-checked in batches, and scanning stops once the limit is reached, so the
+        cost follows the number of scanned entries instead of the size of the referred model.
+        """
         user = cast("User", self.request.user)
-        readable = [obj for obj in objects if user.has_permission(obj, ACLType.Readable)]
-        item_restricted = len(readable) != len(objects)
-        self._has_restricted_items = (
-            getattr(self, "_has_restricted_items", False) or item_restricted
+        reader = ACLReader(user)
+        limit = CONFIG.MAX_LIST_REFERRALS
+        result: list[Entry] = []
+        batch: list[int] = []
+
+        for entry_id, name in candidates.values_list("id", "name").iterator():
+            if normalized_keyword is not None and normalized_keyword not in (
+                normalize_search_text(name)
+            ):
+                continue
+            batch.append(entry_id)
+            if len(batch) == limit:
+                result.extend(self._readable_entries_in_batch(batch, requesting_entity, reader))
+                batch = []
+                if len(result) >= limit:
+                    return result[:limit]
+
+        if batch:
+            result.extend(self._readable_entries_in_batch(batch, requesting_entity, reader))
+        return result[:limit]
+
+    def _readable_entries_in_batch(
+        self, entry_ids: list[int], requesting_entity: Entity, reader: ACLReader
+    ) -> list[Entry]:
+        entries_by_id = {
+            entry.id: entry
+            for entry in Entry.objects.filter(id__in=entry_ids).select_related("schema")
+        }
+        ordered = [entries_by_id[entry_id] for entry_id in entry_ids if entry_id in entries_by_id]
+        isolated_ids = IsolationParent.get_isolated_entry_ids(
+            Entry.objects.filter(id__in=entry_ids), requesting_entity
         )
-        return readable[: CONFIG.MAX_LIST_REFERRALS]
+
+        readable: list[Entry] = []
+        for entry in ordered:
+            if entry.id in isolated_ids:
+                continue
+            if not reader.has_permission(entry, ACLType.Readable):
+                self._has_restricted_items = True
+                continue
+            readable.append(entry)
+        return readable
 
     @extend_schema(
         methods=["GET"],
@@ -1232,7 +1285,10 @@ class EntryBulkUpdateAPI(generics.UpdateAPIView[Any]):
         if target_attr is None:
             return Response("The attribute does not belong to the specified model.", status=400)
 
-        job = Job.new_bulk_edit_entry_v2(user, model, params=request.data)
+        # Store only the keys the request may set. Other job params, such as the change
+        # record that rollback trusts, are written by the task alone.
+        params = {key: value for key, value in request.data.items() if key in serializer.fields}
+        job = Job.new_bulk_edit_entry_v2(user, model, params=params)
         job.run()
 
         return Response({"job_id": job.id}, status=status.HTTP_202_ACCEPTED)
@@ -1319,6 +1375,16 @@ def _render_bulk_rollback_value(attrv: AttributeValue | None) -> dict[str, Any] 
     }
 
 
+def _get_recorded_value(
+    values: dict[int, AttributeValue], value_id: int | None, attr: Attribute
+) -> AttributeValue | None:
+    """Return a recorded value only if it is a top-level value of the given attribute."""
+    value = values.get(value_id) if value_id is not None else None
+    if value is None or value.parent_attr_id != attr.id or value.parent_attrv_id is not None:
+        return None
+    return value
+
+
 class EntryBulkUpdateRollbackCheckAPI(generics.GenericAPIView[Any]):
     """Show what a bulk edit job changed and what the values are now, before rolling back."""
 
@@ -1370,7 +1436,7 @@ class EntryBulkUpdateRollbackCheckAPI(generics.GenericAPIView[Any]):
         for change in changes:
             entry = entries.get(change.entry_id)
             attr = attrs.get(change.attr_id)
-            if entry is None or attr is None:
+            if entry is None or attr is None or attr.parent_entry_id != entry.id:
                 continue
             if not (
                 user.has_permission(entry, ACLType.Readable)
@@ -1378,8 +1444,8 @@ class EntryBulkUpdateRollbackCheckAPI(generics.GenericAPIView[Any]):
             ):
                 continue
 
-            before = values.get(change.old_attrv_id) if change.old_attrv_id is not None else None
-            after = values.get(change.new_attrv_id)
+            before = _get_recorded_value(values, change.old_attrv_id, attr)
+            after = _get_recorded_value(values, change.new_attrv_id, attr)
             current = current_by_attr.get(attr.id)
             items.append(
                 {
@@ -1567,12 +1633,22 @@ class EntryBulkDeleteAPI(generics.DestroyAPIView[Any]):
                 limit=self.internal_limit,
             )
 
-            entries = Entry.objects.filter(
-                id__in=[x.entry["id"] for x in results.ret_values],
-                schema=target_model,
-                is_active=True,
-            ).exclude(id__in=ids)
+            entries = (
+                Entry.objects.filter(
+                    id__in=[x.entry["id"] for x in results.ret_values],
+                    schema=target_model,
+                    is_active=True,
+                )
+                .exclude(id__in=ids)
+                .select_related("schema")
+            )
+            # The search can match items the user cannot write (or even read). Those are
+            # skipped rather than rejected: unlike explicit ids, this set was not chosen
+            # item by item, and the explicitly selected items are already being deleted.
+            acl_reader = ACLReader(user)
             for entry in entries:
+                if not acl_reader.has_permission(entry, ACLType.Writable):
+                    continue
                 another_job: Job = Job.new_delete_entry_v2(user, entry, params={"is_bulk": True})
                 another_job.run()
 
