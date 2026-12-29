@@ -532,7 +532,8 @@ class AdvancedSearchService:
                         if pair_array_values:
                             new_info.attrs[join_attr.name]["value"] = [source_value]
                         if matched:
-                            for a in join_attr.attrinfo:
+                            # An unreadable item has no attributes to show, not even blank ones
+                            for a in join_attr.attrinfo if matched.is_readable else []:
                                 new_info.attrs[f"{join_attr.name}.{a.name}"] = matched.attrs.get(
                                     a.name, kls._EMPTY_ATTR
                                 )
@@ -560,7 +561,8 @@ class AdvancedSearchService:
                             continue  # filter did not match → exclude the entry
                         new_info = entry_info.model_copy(deep=True)
                         if matched:
-                            for a in join_attr.attrinfo:
+                            # An unreadable item has no attributes to show, not even blank ones
+                            for a in join_attr.attrinfo if matched.is_readable else []:
                                 new_info.attrs[f"{join_attr.name}.{a.name}"] = matched.attrs.get(
                                     a.name, kls._EMPTY_ATTR
                                 )

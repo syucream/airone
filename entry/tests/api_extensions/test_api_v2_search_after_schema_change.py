@@ -201,6 +201,34 @@ class SearchAfterSchemaChangeTest(BaseViewTest):
             ["rack-item1"],
         )
 
+    def test_unreadable_joined_item_is_not_shown_as_blank(self) -> None:
+        for name, attr_type in (("one", AttrType.OBJECT), ("many", AttrType.ARRAY_OBJECT)):
+            with self.subTest(attr_type=attr_type):
+                item: Entry = self.add_entry(self.user, "hidden-" + name, self.model)
+                rack: Entity = self.create_entity(
+                    self.user, "rack-" + name, attrs=[{"name": "server", "type": attr_type}]
+                )
+                value = [item.id] if attr_type & AttrType._ARRAY else item.id
+                self.add_entry(self.user, "rack", rack, values={"server": value})
+                item.is_public = False
+                item.default_permission = ACLType.Nothing.id
+                item.save()
+                item.register_es()
+
+                joined = AdvancedSearchService.apply_join_attrs(
+                    self.user,
+                    AdvancedSearchService.search_entries(
+                        self.user, [str(rack.id)], [AttrHint(name="server")]
+                    ),
+                    [
+                        AdvancedSearchJoinAttrInfo.model_validate(
+                            {"name": "server", "attrinfo": [{"name": "os"}]}
+                        )
+                    ],
+                )
+                [record] = joined.ret_values
+                self.assertNotIn("server.os", record.attrs)
+
     @patch(
         "entry.tasks.export_search_result_v2.delay",
         Mock(side_effect=tasks.export_search_result_v2),
