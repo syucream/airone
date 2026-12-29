@@ -137,6 +137,7 @@ const AdvancedSearchModalForm: FC<Props & { initialHasReferral: boolean }> = ({
           ];
         }),
       ),
+      attrNames: selectedAttrNames,
       hasReferral,
       baseParams: currentParams,
       hintEntry,

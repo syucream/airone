@@ -80,6 +80,7 @@ export const AdvancedSearchPage: FC = () => {
           },
         ]),
       ),
+      attrNames: selectedAttrs,
       entityIds: selectedEntities.map((e) => e.id.toString()),
       searchAllEntities,
       hasReferral,

@@ -353,6 +353,34 @@ describe("AdvancedSearchPage", () => {
     );
   });
 
+  test("keeps the selected order when attribute names look like integers", async () => {
+    server.use(
+      http.get("http://localhost/entity/api/v2/attrs", () =>
+        HttpResponse.json([
+          { id: 1, name: "owner" },
+          { id: 2, name: "2024" },
+          { id: 3, name: "2023" },
+        ]),
+      ),
+    );
+    fireEvent.change(screen.getByPlaceholderText("モデルを選択"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(screen.getAllByRole("option")[0]!);
+
+    const attrInput = await screen.findByPlaceholderText("属性を選択");
+    for (const name of ["owner", "2024", "2023"]) {
+      fireEvent.change(attrInput, { target: { value: name } });
+      fireEvent.click(await screen.findByRole("option", { name }));
+    }
+
+    const href = screen.getByText("検索").getAttribute("href") ?? "";
+    const attrInfo = new URLSearchParams(href.split("?")[1]).get("attrinfo");
+    expect(
+      JSON.parse(attrInfo ?? "[]").map((attr: { name: string }) => attr.name),
+    ).toEqual(["owner", "2024", "2023"]);
+  });
+
   test("renders in English", async () => {
     await act(async () => {
       await i18n.changeLanguage("en");

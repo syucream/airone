@@ -107,6 +107,8 @@ interface Props {
   defaultReferralIncludeModelIds?: number[];
   defaultReferralExcludeModelIds?: number[];
   defaultAttrsFilter?: AttrsFilter;
+  /** Keys of defaultAttrsFilter in display order */
+  defaultAttrNames?: string[];
   defaultSort?: AdvancedSearchSort;
   entityIds: number[];
   bulkEditableModelIds?: number[];
@@ -142,6 +144,7 @@ export const SearchResultsTableHead: FC<Props> = ({
   defaultReferralIncludeModelIds,
   defaultReferralExcludeModelIds,
   defaultAttrsFilter = {},
+  defaultAttrNames = Object.keys(defaultAttrsFilter),
   defaultSort,
   entityIds,
   bulkEditableModelIds = entityIds,
@@ -225,9 +228,6 @@ export const SearchResultsTableHead: FC<Props> = ({
     string | null
   >(null);
 
-  const defaultAttrNames = useMemo(() => {
-    return Object.keys(defaultAttrsFilter);
-  }, [defaultAttrsFilter]);
   const columnNames = orderedColumnNames ?? [
     ENTRY_NAME_SORT_TARGET,
     ...defaultAttrNames,
@@ -271,9 +271,10 @@ export const SearchResultsTableHead: FC<Props> = ({
           : undefined;
 
       const newParams = formatAdvancedSearchParams({
-        attrsFilter: Object.keys(_attrsFilter)
-          .filter((k) => _attrsFilter[k]?.joinedAttrname === undefined)
-          .reduce((a, k) => ({ ...a, [k]: _attrsFilter[k] }), {}),
+        attrsFilter: _attrsFilter,
+        attrNames: defaultAttrNames.filter(
+          (k) => _attrsFilter[k]?.joinedAttrname === undefined,
+        ),
         referralName: overwriteReferral ?? referralFilter,
         referralIncludeModelIds:
           overwriteReferralIncludeModelIds ??

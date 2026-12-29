@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 
 import { TestWrapper, TestWrapperWithoutRoutes } from "TestWrapper";
 import i18n from "i18n/config";
@@ -308,4 +308,47 @@ test("renders in English", async () => {
   expect(screen.getByText("Export YAML")).toBeInTheDocument();
   expect(screen.getByText("Export CSV")).toBeInTheDocument();
   expect(screen.getByText("Bulk delete")).toBeInTheDocument();
+});
+
+test("keeps the attribute order of the URL when names look like integers", async () => {
+  const CurrentAttrNames = () => {
+    const attrInfo: Array<{ name: string }> = JSON.parse(
+      new URLSearchParams(useLocation().search).get("attrinfo") ?? "[]",
+    );
+    return <output>{attrInfo.map(({ name }) => name).join(",")}</output>;
+  };
+  const search = new URLSearchParams({
+    entity: "1",
+    attrinfo: JSON.stringify(
+      ["owner", "2024", "2023", "note"].map((name) => ({ name })),
+    ),
+    join_attrs: JSON.stringify({ name: "2024", attrinfo: [{ name: "1" }] }),
+  });
+  const { container } = render(
+    <MemoryRouter initialEntries={[`/?${search}`]}>
+      <AdvancedSearchResultsPage />
+      <CurrentAttrNames />
+    </MemoryRouter>,
+    { wrapper: TestWrapperWithoutRoutes },
+  );
+  const columnNames = () =>
+    Array.from(container.querySelectorAll("th[data-search-column]"), (cell) =>
+      cell.getAttribute("data-search-column"),
+    );
+  const expectedColumns = [
+    "__entry_name__",
+    "owner",
+    "2024",
+    "2024.1",
+    "2023",
+    "note",
+  ];
+
+  await waitFor(() => expect(columnNames()).toEqual(expectedColumns));
+
+  // Filtering rebuilds the URL, which must not reorder the attributes either
+  fireEvent.click(screen.getAllByLabelText("属性値でフィルタ")[0]!);
+  fireEvent.click(await screen.findByText("空白"));
+  await waitFor(() => expect(columnNames()).toEqual(expectedColumns));
+  expect(screen.getByRole("status")).toHaveTextContent("owner,2024,2023,note");
 });

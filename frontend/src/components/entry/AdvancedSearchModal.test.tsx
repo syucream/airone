@@ -284,6 +284,29 @@ describe("AdvancedSearchModal", () => {
     ).toEqual(["attrC", "attrA"]);
   });
 
+  test("keeps the selected order when attribute names look like integers", () => {
+    const names = ["owner", "2024", "2023"];
+    render(
+      <AdvancedSearchModal
+        openModal
+        setOpenModal={vi.fn()}
+        attrNames={names}
+        initialAttrNames={names}
+        attrInfos={[]}
+        joinAttrs={[]}
+      />,
+      { wrapper: TestWrapper },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    const { search } = navigateMock.mock.calls[0]?.[0];
+    expect(
+      JSON.parse(new URLSearchParams(search).get("attrinfo") ?? "[]").map(
+        (attr: { name: string }) => attr.name,
+      ),
+    ).toEqual(names);
+  });
+
   test("moves the item name within the reset modal and saves its position", () => {
     const columnOrderKey = getAdvancedSearchColumnOrderKey([100], false);
     localStorage.setItem(

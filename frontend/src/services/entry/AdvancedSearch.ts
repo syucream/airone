@@ -18,6 +18,8 @@ export type AttrFilter = {
   alterName?: string;
 };
 
+// Do not derive the attribute order from this object: JavaScript enumerates
+// integer-like keys such as "2024" before all the others.
 export type AttrsFilter = Record<string, AttrFilter>;
 
 export type JoinAttr = {
@@ -92,6 +94,7 @@ class AdvancedSearchParamsInner {
 
 export function formatAdvancedSearchParams({
   attrsFilter,
+  attrNames = Object.keys(attrsFilter ?? {}),
   entityIds,
   searchAllEntities,
   hasReferral,
@@ -104,6 +107,8 @@ export function formatAdvancedSearchParams({
   sort,
 }: {
   attrsFilter?: AttrsFilter;
+  /** Keys of attrsFilter in display order */
+  attrNames?: string[];
   entityIds?: string[];
   searchAllEntities?: boolean;
   hasReferral?: boolean;
@@ -154,7 +159,7 @@ export function formatAdvancedSearchParams({
     params.set(
       "attrinfo",
       JSON.stringify(
-        Object.keys(attrsFilter).map(
+        attrNames.map(
           (key): AdvancedSearchResultAttrInfo => ({
             name: key,
             filterKey: attrsFilter[key]?.filterKey,

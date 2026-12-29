@@ -416,6 +416,40 @@ export const AdvancedSearchResultsPage: FC = () => {
     }
   };
 
+  // make defaultAttrFilter to make fabric contexts of joinAttrs into the one of attrinfo
+  // for considering order of showing attribute by userdefined one and connection of
+  // attrinfo and its related joined attrinfo
+  const attrFilters = attrInfo
+    .map((info) => {
+      const base = {
+        key: info.name,
+        val: {
+          filterKey:
+            info.filterKey || AdvancedSearchResultAttrInfoFilterKeyEnum.CLEARED,
+          keyword: info.keyword || "",
+        },
+      };
+
+      const joined = joinAttrs
+        .filter((join) => join.name === info.name)
+        .flatMap((join) =>
+          join.attrinfo.map((joinedInfo) => ({
+            key: `${join.name}.${joinedInfo.name}`,
+            val: {
+              filterKey:
+                joinedInfo.filterKey ||
+                AdvancedSearchResultAttrInfoFilterKeyEnum.CLEARED,
+              keyword: joinedInfo.keyword || "",
+              baseAttrname: join.name,
+              joinedAttrname: joinedInfo.name,
+            },
+          })),
+        );
+
+      return [base, ...joined];
+    })
+    .flat();
+
   return (
     <Box className="container-fluid">
       {deletionConfirmationDialog}
@@ -559,43 +593,10 @@ export const AdvancedSearchResultsPage: FC = () => {
             defaultReferralIncludeModelIds={referralIncludeModelIds}
             defaultReferralExcludeModelIds={referralExcludeModelIds}
             defaultSort={sort}
-            defaultAttrsFilter={
-              // make defaultAttrFilter to make fabric contexts of joinAttrs into the one of attrinfo
-              // for considering order of showing attribute by userdefined one and connection of
-              // attrinfo and its related joined attrinfo
-              attrInfo
-                .map((info) => {
-                  const base = {
-                    key: info.name,
-                    val: {
-                      filterKey:
-                        info.filterKey ||
-                        AdvancedSearchResultAttrInfoFilterKeyEnum.CLEARED,
-                      keyword: info.keyword || "",
-                    },
-                  };
-
-                  const joined = joinAttrs
-                    .filter((join) => join.name === info.name)
-                    .flatMap((join) =>
-                      join.attrinfo.map((joinedInfo) => ({
-                        key: `${join.name}.${joinedInfo.name}`,
-                        val: {
-                          filterKey:
-                            joinedInfo.filterKey ||
-                            AdvancedSearchResultAttrInfoFilterKeyEnum.CLEARED,
-                          keyword: joinedInfo.keyword || "",
-                          baseAttrname: join.name,
-                          joinedAttrname: joinedInfo.name,
-                        },
-                      })),
-                    );
-
-                  return [base, ...joined];
-                })
-                .flat()
-                .reduce((a, x) => ({ ...a, [x.key]: x.val }), {})
-            }
+            defaultAttrsFilter={Object.fromEntries(
+              attrFilters.map(({ key, val }) => [key, val]),
+            )}
+            defaultAttrNames={[...new Set(attrFilters.map(({ key }) => key))]}
             bulkOperationEntryIds={bulkOperationEntryIds}
             setBulkOperationEntryIds={(ids) => {
               setBulkOperationEntryIds(ids);

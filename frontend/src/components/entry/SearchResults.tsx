@@ -85,6 +85,8 @@ interface Props {
   defaultReferralIncludeModelIds?: number[];
   defaultReferralExcludeModelIds?: number[];
   defaultAttrsFilter?: AttrsFilter;
+  /** Keys of defaultAttrsFilter in display order */
+  defaultAttrNames?: string[];
   defaultSort?: AdvancedSearchSort;
   bulkOperationEntryIds: Array<number>;
   selectedEntries?: Array<{ id: number; name: string; modelId: number }>;
@@ -109,6 +111,7 @@ export const SearchResults: FC<Props> = ({
   defaultReferralIncludeModelIds,
   defaultReferralExcludeModelIds,
   defaultAttrsFilter = {},
+  defaultAttrNames = Object.keys(defaultAttrsFilter),
   defaultSort,
   bulkOperationEntryIds,
   selectedEntries,
@@ -141,7 +144,7 @@ export const SearchResults: FC<Props> = ({
   // attribute added after the existing entries were last indexed, which
   // bubbled into AttributeValueField as type=0 and threw.)
   const [availableAttrNames, attrTypes] = useMemo(() => {
-    const _attrNames = Object.keys(defaultAttrsFilter);
+    const _attrNames = defaultAttrNames;
     const _attrTypes = Object.fromEntries(
       _attrNames.map((attrName) => [
         attrName,
@@ -153,7 +156,7 @@ export const SearchResults: FC<Props> = ({
       ]),
     );
     return [_attrNames, _attrTypes];
-  }, [defaultAttrsFilter, results.values, entityAttrs]);
+  }, [defaultAttrNames, results.values, entityAttrs]);
 
   const columnOrderKey = getAdvancedSearchColumnOrderKey(
     entityIds,
@@ -251,6 +254,7 @@ export const SearchResults: FC<Props> = ({
               defaultReferralIncludeModelIds={defaultReferralIncludeModelIds}
               defaultReferralExcludeModelIds={defaultReferralExcludeModelIds}
               defaultAttrsFilter={defaultAttrsFilter}
+              defaultAttrNames={defaultAttrNames}
               defaultSort={defaultSort}
               entityIds={entityIds}
               bulkEditableModelIds={bulkEditableModelIds}
