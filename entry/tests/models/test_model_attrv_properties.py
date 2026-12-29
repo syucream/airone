@@ -90,6 +90,15 @@ aware_datetimes = st.datetimes(
     timezones=st.sampled_from([timezone.utc, timezone(timedelta(hours=9))]),
 )
 
+# Dates and datetimes as API clients write them, some with trailing garbage. A
+# plain text strategy practically never produces a valid one.
+date_strings = st.builds(lambda d, tail: d.isoformat() + tail, st.dates(), st.text(max_size=3))
+datetime_strings = st.builds(
+    lambda d, tail: d.isoformat() + tail,
+    aware_datetimes | aware_datetimes.map(lambda d: d.replace(tzinfo=None)),
+    st.just("") | st.text(max_size=3),
+)
+
 # Pairs for change-detection laws. Drawing the new value independently of the
 # old one almost never produces near misses (same text in another case, another
 # day of the same month), which is exactly where comparison bugs hide, so the
@@ -121,8 +130,17 @@ date_pairs = st.dates(min_value=date(2, 1, 1), max_value=date(9998, 12, 1)).flat
 )
 
 
-def _beyond_float_range(value: Any) -> bool:
-    return isinstance(value, int) and abs(value) > 2**1000
+# Mostly valid values of each type, for laws that say nothing about invalid ones.
+valid_values: dict[int, st.SearchStrategy[Any]] = {
+    AttrType.STRING: st.text(max_size=5),
+    AttrType.TEXT: st.text(max_size=5),
+    AttrType.NUMBER: exact_ints | finite_floats,
+    AttrType.BOOLEAN: st.booleans(),
+    AttrType.DATE: st.dates().map(date.isoformat),
+    AttrType.DATETIME: aware_datetimes.map(datetime.isoformat),
+    AttrType.ARRAY_STRING: st.lists(st.text(max_size=5), max_size=3),
+    AttrType.ARRAY_NUMBER: st.lists(exact_ints | finite_floats, max_size=3),
+}
 
 
 class _Rollback(Exception):
@@ -203,7 +221,8 @@ class AttrValuePropertyTest(BaseModelTest):
         return attr
 
     def _latest(self, attr: Attribute, **kwargs: Any) -> Any:
-        attrv = attr.get_latest_value()
+        # Without is_readonly, a blank value would be created to stand in for a missing one
+        attrv = attr.get_latest_value(is_readonly=True)
         assert attrv is not None
         return attrv.get_value(**kwargs)
 
@@ -211,8 +230,13 @@ class AttrValuePropertyTest(BaseModelTest):
     # Validation laws (no storage involved)
     # ------------------------------------------------------------------
 
-    @property_test(attr_type=st.sampled_from(SCALAR_TYPES + ARRAY_TYPES), value=json_values)
-    def test_mandatory_is_stricter_than_optional(self, attr_type: int, value: Any) -> None:
+    @property_test(
+        typed_value=st.sampled_from(SCALAR_TYPES + ARRAY_TYPES).flatmap(
+            lambda t: st.tuples(st.just(t), valid_values[t] | json_values)
+        )
+    )
+    def test_mandatory_is_stricter_than_optional(self, typed_value: tuple[int, Any]) -> None:
+        attr_type, value = typed_value
         mandatory = is_valid(attr_type, value, is_mandatory=True)
         if mandatory is True:
             self.assertIs(is_valid(attr_type, value, is_mandatory=False), True)
@@ -271,21 +295,16 @@ class AttrValuePropertyTest(BaseModelTest):
     def test_accepted_boolean_is_storable(self, value: Any) -> None:
         self._check_storable(AttrType.BOOLEAN, value)
 
-    # Integers beyond float range are a known violation, pinned below.
-    @property_test(value=json_values.filter(lambda v: not _beyond_float_range(v)))
+    @property_test(value=json_values | st.sampled_from([10**400, -(10**400)]))
     def test_accepted_number_is_storable(self, value: Any) -> None:
         self._check_storable(AttrType.NUMBER, value)
 
-    @property_test(
-        value=st.none()
-        | st.text()
-        | st.builds(lambda d, tail: d.isoformat() + tail, st.dates(), st.text(max_size=3))
-    )
-    def test_accepted_date_string_is_storable(self, value: Any) -> None:
+    @property_test(value=json_values | date_strings)
+    def test_accepted_date_is_storable(self, value: Any) -> None:
         self._check_storable(AttrType.DATE, value)
 
-    @property_test(value=json_values.filter(lambda v: isinstance(v, str) or v is None))
-    def test_accepted_datetime_string_is_storable(self, value: Any) -> None:
+    @property_test(value=json_values | datetime_strings)
+    def test_accepted_datetime_is_storable(self, value: Any) -> None:
         self._check_storable(AttrType.DATETIME, value)
 
     @property_test(
@@ -396,24 +415,6 @@ class AttrValuePropertyTest(BaseModelTest):
     # loudly. Once a behaviour is fixed, delete its test here and widen the
     # strategy of the corresponding law instead.
     # ------------------------------------------------------------------
-
-    def test_known_falsy_non_string_dates_pass_validation_but_cannot_be_stored(self) -> None:
-        # validate_attr_value only parses truthy values, so these are accepted;
-        # add_value then raises TypeError (via API v2: 202 Accepted and the edit
-        # job ends in ERROR).
-        for attr_type in [AttrType.DATE, AttrType.DATETIME]:
-            for value in [[], {}, 0]:
-                with self.subTest(attr_type=attr_type, value=value):
-                    self.assertIs(is_valid(attr_type, value), True)
-                    with self.assertRaises(TypeError):
-                        self._stored(attr_type, value)
-
-    def test_known_huge_integers_pass_validation_but_cannot_be_stored(self) -> None:
-        # Integers are accepted as-is, but add_value stores str(float(value)),
-        # which raises OverflowError beyond ~1.8e308.
-        self.assertIs(is_valid(AttrType.NUMBER, 10**400), True)
-        with self.assertRaises(OverflowError):
-            self._stored(AttrType.NUMBER, 10**400)
 
     def test_known_large_integers_lose_precision(self) -> None:
         # Spec question rather than a crash: Number is stored as a float string.
